@@ -32,7 +32,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400..800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/assets/site.css?v=7">
+<link rel="stylesheet" href="/assets/site.css?v=8">
 <script type="application/ld+json">
 {
  "@context": "https://schema.org",
@@ -288,13 +288,15 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 <section class="band mist">
   <div class="wrap">
     <div class="head">
-      <h2>Demo video</h2>
-      <p class="muted">One take in 91 seconds.</p>
+      <h2>Watch the trailer</h2>
+      <p class="muted">The two-minute trailer.</p>
     </div>
     <div class="demo">
-      <video controls playsinline preload="none" poster="/assets/img/demo-poster.webp" width="1920" height="1080" aria-label="Vidlark demo video, 91 seconds, with music">
-        <source src="/assets/video/vidlark-demo.mp4" type="video/mp4">
-      </video>
+      <button class="demo-play" type="button" data-youtube="D-dc-LRc0Og" aria-label="Play the Vidlark trailer, two minutes, from YouTube">
+        <img src="/assets/img/demo-poster.webp" alt="" width="1920" height="1080" loading="lazy" decoding="async">
+        <span class="demo-btn" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3.5v17L20.5 12z"/></svg></span>
+      </button>
+      <noscript><a class="demo-link" href="https://youtu.be/D-dc-LRc0Og">Watch the trailer on YouTube</a></noscript>
     </div>
   </div>
 </section>
@@ -547,6 +549,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
   </div>
 </footer>
 
-<script src="/assets/site.js?v=7" defer></script>
+<script src="/assets/site.js?v=8" defer></script>
 </body>
 </html>

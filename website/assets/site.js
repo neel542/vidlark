@@ -23,6 +23,18 @@
     document.querySelectorAll("[data-windows-soon]").forEach((note) => { note.hidden = true; });
   }
 
+  // The trailer: the poster stays until it is clicked, so YouTube loads nothing before then.
+  document.querySelectorAll("[data-youtube]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const frame = document.createElement("iframe");
+      frame.src = `https://www.youtube-nocookie.com/embed/${button.dataset.youtube}?autoplay=1&rel=0`;
+      frame.title = "Vidlark trailer on YouTube";
+      frame.allow = "autoplay; encrypted-media; picture-in-picture";
+      frame.allowFullscreen = true;
+      button.replaceWith(frame);
+    });
+  });
+
   // Menu on narrow screens.
   const nav = document.querySelector(".nav");
   const toggle = document.querySelector(".nav-toggle");

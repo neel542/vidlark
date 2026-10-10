@@ -140,4 +140,4 @@ If that is you, a Business seat at about $15 a month billed yearly is cheaper th
 
 If you need share links and team comments, a paid Loom seat or Cap is the honest answer. If you make videos to publish, try a truly free recorder for a week.
 
-Vidlark is free from the first take: the [how-to guide](/how-to) shows every screen, and the code is on [GitHub](https://github.com/neel542/vidlark). [Watch the two-minute tour on YouTube](https://youtu.be/Q45pCSwcf9s) first if you want to see it working.
+Vidlark is free from the first take: the [how-to guide](/how-to) shows every screen, and the code is on [GitHub](https://github.com/neel542/vidlark). [Watch the two-minute tour on YouTube](https://youtu.be/D-dc-LRc0Og) first if you want to see it working.
