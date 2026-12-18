@@ -200,6 +200,31 @@ console.log("The recording box (box.js)");
   d.load("box.js");
   d.say({ type: "take", recording: true, hasScreen: true, showing: "screen", problems: 0 });
   check(d.$("note").textContent === "", "and a take with no problems has an empty note");
+
+  // The note about the computer's sound is added to a problem, never put in its place.
+  const on = { type: "take", recording: true, hasScreen: true, showing: "screen", sound: true, hearsComputer: false };
+  const off = { ...on, sound: false };
+  c.say({ ...on, problems: 1 });
+  check(c.$("note").textContent === "A problem with this take. Click Vidlark. No PC sound.", "a PC with no sound to record does not hide a problem from before the box opened");
+  c.say({ ...off, problems: 1 });
+  check(c.$("note").textContent === "A problem with this take. Click Vidlark.", "and with Sound off again the problem is still said");
+  d.say({ ...on, problems: 0 });
+  check(d.$("note").textContent === "This PC has no sound to record.", "with no problem, a PC with no sound to record is said by itself");
+  d.say({ ...off, problems: 0 });
+  check(d.$("note").textContent === "", "and that note goes when Sound is turned off");
+  d.say({ type: "take-problem", message: "long text" });
+  d.say({ ...on, problems: 1 });
+  check(d.$("note").textContent === "A problem with this take. Click Vidlark. No PC sound.", "a problem during the take is not hidden by the sound note either");
+  d.say({ type: "take", recording: true, sharing: true, problems: 1 });
+  check(d.$("note").textContent === "A problem with this take. Click Vidlark.", "nor by the screen starting");
+  const e = page("box.html");
+  e.load("box.js");
+  e.say({ type: "take", recording: true, sharing: true });
+  check(e.$("note").textContent === "Starting the screen…", "a take with no problem says the screen is starting");
+  e.say({ type: "take", recording: true, hasScreen: true, showing: "screen" });
+  check(e.$("note").textContent === "", "and that note goes when the screen is on");
+  e.say({ type: "share-failed", message: "That window closed." });
+  check(e.$("note").textContent === "That window closed.", "a screen that could not be shared is said in the box");
 }
 const b = page("box.html");
 b.load("box.js");
@@ -210,9 +235,11 @@ b.say({ type: "take-problem", message: "long text" });
 check(b.$("note").textContent === "A problem with this take. Click Vidlark.", "a take's problem sends her to the Vidlark window");
 b.say({ type: "tick", seconds: 6, level: -160, micOk: false });
 check(b.$("note").textContent === "The microphone stopped. Click Vidlark.", "the mic stopping is said in the box");
-b.say({ type: "share-failed", message: "That window closed." });
+b.say({ type: "take", recording: true, hasScreen: true, showing: "screen", sound: true, hearsComputer: false });
 b.say({ type: "tick", seconds: 7, level: -160, micOk: false });
-check(b.$("note").textContent === "That window closed.", "a later note in the box is not written over on the next tick");
+check(b.$("note").textContent === "The microphone stopped. Click Vidlark. No PC sound.", "the mic stopping stays said when the PC has no sound to record");
+b.say({ type: "share-failed", message: "That window closed." });
+check(b.$("note").textContent.startsWith("The microphone stopped."), "and when something else goes wrong after it");
 check(b.$("stop").disabled === false, "Stop still works in the box");
 
 console.log(`${failed} failed`);
