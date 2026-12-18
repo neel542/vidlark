@@ -1,5 +1,7 @@
 #include "writer.h"
 
+#include "place.h"
+
 #include <codecapi.h>
 #include <mfapi.h>
 #include <mferror.h>
@@ -200,14 +202,11 @@ void placeSound(MovieWriter& writer, long long& written, const int16_t* samples,
                 LONGLONG time, LONGLONG t0, UINT32 rate) {
     constexpr LONGLONG second = 10'000'000;
     const long long at = (time - t0) * rate / second;  // where these samples belong, in samples
-    if (at + frames <= 0) return;                       // all before the start
-    UINT32 skip = 0;
-    if (at < 0) skip = static_cast<UINT32>(-at);
-    const long long start = std::max<long long>(at, 0);
-    // A gap of more than 10 ms: fill it with silence.
-    if (start > written + rate / 100) padSound(writer, written, start, rate);
-    writer.writeAudio(samples + static_cast<size_t>(skip) * channels, frames - skip, written * second / rate);
-    written += frames - skip;
+    const vl::SoundPlace place = vl::soundPlace(written, at, frames, rate);
+    if (place.silence > 0) padSound(writer, written, written + place.silence, rate);
+    if (place.count == 0) return;
+    writer.writeAudio(samples + static_cast<size_t>(place.skip) * channels, place.count, written * second / rate);
+    written += place.count;
 }
 
 void padSound(MovieWriter& writer, long long& written, long long until, UINT32 rate) {

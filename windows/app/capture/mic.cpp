@@ -66,9 +66,19 @@ void Mic::run() {
     UINT32 counted = 0;
     while (!stopping_) {
         // Loopback sends nothing while nothing plays, so wake up anyway to keep the time moving.
-        if (WaitForSingleObject(ready_, 100) != WAIT_OBJECT_0 && stopping_) break;
+        const bool woken = WaitForSingleObject(ready_, 100) == WAIT_OBJECT_0;
+        if (stopping_) break;
+        if (!woken) {
+            // Nothing came for a tenth of a second: the meter shows silence, not the last sound it heard.
+            level_ = -160.0f;
+            peak_ = -160.0f;
+            sumSquares = 0;
+            peak = 0;
+            counted = 0;
+        }
         UINT32 packet = 0;
-        while (SUCCEEDED(capture_->GetNextPacketSize(&packet)) && packet > 0) {
+        HRESULT next = S_OK;
+        while (SUCCEEDED(next = capture_->GetNextPacketSize(&packet)) && packet > 0) {
             BYTE* data = nullptr;
             UINT32 frames = 0;
             DWORD bufferFlags = 0;
@@ -97,8 +107,12 @@ void Mic::run() {
             if (onSound_) onSound_(samples, frames, static_cast<LONGLONG>(time), silent);
             capture_->ReleaseBuffer(frames);
         }
+        // Windows says the device is gone (unplugged, or disabled): no more sound will come from it.
+        if (FAILED(next)) break;
     }
     if (priority) AvRevertMmThreadCharacteristics(priority);
+    level_ = -160.0f;
+    peak_ = -160.0f;
     running_ = false;
     CoUninitialize();
 }

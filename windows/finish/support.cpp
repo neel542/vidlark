@@ -75,8 +75,6 @@ int processorCount() {
 
 // MARK: Finding the tools
 
-namespace {
-
 #ifdef _WIN32
 fs::path exeDir() {
     std::wstring buffer(32768, L'\0');
@@ -84,7 +82,11 @@ fs::path exeDir() {
     buffer.resize(length);
     return fs::path(buffer).parent_path();
 }
+#endif
 
+namespace {
+
+#ifdef _WIN32
 std::wstring wide(const std::string& text) {
     if (text.empty()) return {};
     int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);

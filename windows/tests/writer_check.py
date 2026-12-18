@@ -3,6 +3,7 @@
 
 usage: writer_check.py <vidlark-writer-test.exe> <vidlark-finish.exe>
 """
+import array
 import json
 import os
 import shutil
@@ -19,6 +20,26 @@ def probe(ffprobe, path):
     data = json.loads(out.stdout)
     streams = {s["codec_type"]: s for s in data.get("streams", [])}
     return float(data["format"].get("duration", 0)), streams
+
+
+def loud_starts(ffmpeg, path):
+    """Where each loud stretch of a sound file begins, in seconds, to the nearest 10 ms."""
+    out = subprocess.run([ffmpeg, "-v", "error", "-i", path, "-f", "s16le", "-ac", "1", "-ar", "48000", "-"], capture_output=True)
+    if out.returncode != 0:
+        return None
+    samples = array.array("h")
+    samples.frombytes(out.stdout[:len(out.stdout) // 2 * 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    starts, quiet_steps = [], 10
+    for at in range(0, len(samples) - 479, 480):
+        if max(abs(s) for s in samples[at:at + 480]) > 6000:
+            if quiet_steps >= 10:  # loud after at least 100 ms that was not
+                starts.append(at / 48000)
+            quiet_steps = 0
+        else:
+            quiet_steps += 1
+    return starts
 
 
 def boxes(path):
@@ -48,6 +69,7 @@ def boxes(path):
 def main():
     writer, finisher = (os.path.abspath(p) for p in sys.argv[1:3])
     ffprobe = shutil.which("ffprobe") or sys.exit("ffprobe not found")
+    ffmpeg = shutil.which("ffmpeg") or sys.exit("ffmpeg not found")
     root = tempfile.mkdtemp(prefix="vidlark-writer-")
     failures = []
 
@@ -85,6 +107,22 @@ def main():
     check("mic-2.m4a is sound only, AAC, 5 seconds", info is not None and "video" not in info[1]
           and info[1].get("audio", {}).get("codec_name") == "aac" and abs(info[0] - 5) < 0.25,
           f"{info[0]:.3f} s" if info else result.stderr.strip())
+
+    # Sound through placeSound and padSound, as a mic's file and the computer's sound are written: a first
+    # burst half a second in, then a second one timed 2.5 s in that comes after silence written ahead of
+    # the clock. Each burst has to be at its own time in the file, and the file runs to its end.
+    placed = os.path.join(root, "placed.m4a")
+    result = subprocess.run([writer, placed, "4", "--placed"], capture_output=True, text=True)
+    check("the placed-sound run exits 0", result.returncode == 0, result.stderr.strip())
+    info = probe(ffprobe, placed)
+    starts = loud_starts(ffmpeg, placed) if info else None
+    said = ", ".join(f"{s:.2f} s" for s in starts) if starts else "no loud sound found"
+    check("placed sound runs to the end, 4 seconds", info is not None and abs(info[0] - 4) < 0.25,
+          f"{info[0]:.3f} s" if info else "could not be read")
+    check("a mic that starts late has its first sound at its own time (0.5 s), after silence",
+          bool(starts) and abs(starts[0] - 0.5) < 0.08, said)
+    check("sound that comes after silence written ahead of the clock is still at its own time (2.5 s)",
+          bool(starts) and len(starts) == 2 and abs(starts[1] - 2.5) < 0.08, said)
 
     with open(os.path.join(take, "events.jsonl"), "w", encoding="utf-8") as out:
         out.write(json.dumps({"t": 0, "type": "start", "wall": "2026-10-08T09:30:00Z", "title": "Writer test", "screen": ""}) + "\n")

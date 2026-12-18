@@ -5,6 +5,24 @@ const bridge = window.chrome && window.chrome.webview;
 const $ = (id) => document.getElementById(id);
 const send = (message) => bridge && bridge.postMessage(message);
 let take = {};
+let micOk = true;
+let problem = false; // a problem with this take was reported while this box was open
+let failed = ""; // why the screen could not be shared
+
+// The one line under the buttons. A problem with the take stays said for the rest of the take, whatever
+// else there is to say: the computer's sound is added to it, never put in its place. The panel has the
+// problem's own words.
+function note() {
+  const noSound = !!take.hasScreen && take.hearsComputer === false && !!take.sound;
+  const wrong = !micOk
+    ? "The microphone stopped. Click Vidlark."
+    : problem || take.problems
+      ? "A problem with this take. Click Vidlark."
+      : "";
+  if (wrong) return wrong + (noSound ? " No PC sound." : "");
+  if (take.sharing) return "Starting the screen…";
+  return noSound ? "This PC has no sound to record." : failed;
+}
 
 const segments = Array.from({ length: 12 }, (_, i) => {
   const segment = document.createElement("i");
@@ -28,9 +46,9 @@ function show() {
   $("sound").setAttribute("aria-pressed", String(!!take.sound));
   for (const id of ["me", "screen", "sound"]) $(id).disabled = !ready;
   $("stop").disabled = !take.recording;
-  if (take.sharing) $("note").textContent = "Starting the screen…";
-  else if (ready && take.hearsComputer === false && take.sound) $("note").textContent = "This PC has no sound to record.";
-  else if ($("note").textContent === "Starting the screen…") $("note").textContent = "";
+  // Written only when it changes, so a screen reader is not told the same line again.
+  const said = note();
+  if ($("note").textContent !== said) $("note").textContent = said;
 }
 
 $("me").addEventListener("click", () => send({ type: "show", what: "camera" }));
@@ -50,9 +68,19 @@ const handlers = {
     const level = typeof m.level === "number" ? m.level : -160;
     const lit = Math.round(Math.max(0, Math.min(1, (level + 60) / 60)) * segments.length);
     segments.forEach((segment, i) => segment.classList.toggle("on", i < lit));
+    if (typeof m.micOk === "boolean" && m.micOk !== micOk) {
+      micOk = m.micOk;
+      show();
+    }
   },
   "share-failed"(m) {
-    $("note").textContent = m.message;
+    failed = m.message;
+    show();
+  },
+  // Something went wrong during the take, which is still recording. The panel has the whole message.
+  "take-problem"() {
+    problem = true;
+    show();
   },
 };
 

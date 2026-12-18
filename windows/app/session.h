@@ -51,6 +51,8 @@ public:
     // The take's state for the recording box and the panel: {"type": "take", ...}.
     nlohmann::json takeState();
     bool recording() const { return recording_; }
+    // True from Stop until "finished" is on its way to the panel. The window stays open that long.
+    bool finishing() const { return finishing_; }
     // Called about 20 times a second from the window's timer: the meter, and the clock while recording.
     void tick();
     std::filesystem::path lastTake() const { return lastTake_; }
@@ -60,8 +62,9 @@ private:
     void onFrame(IMFSample* sample, LONGLONG time);
     void onSound(const int16_t* samples, UINT32 frames, LONGLONG time, bool silent);
     void sendPreview(const BYTE* data, LONG pitch);
+    void noteProblem(Take& take, const char* type, const std::string& file, const std::string& said, const std::string& why);
     void runFinisher(std::filesystem::path folder);
-    void finishTake(std::filesystem::path folder);
+    nlohmann::json finishTake(std::filesystem::path folder);  // the "finished" message for the panel
     void startScreen(Take* take, HMONITOR monitor, HWND window, std::string name, bool computerSound);
 
     Post post_;
@@ -80,7 +83,9 @@ private:
     std::atomic<bool> sharingScreen_{false};  // the screen is shared or being shared: the panel's preview rests
     std::atomic<LONGLONG> lastPreview_{0};
     std::filesystem::path lastTake_;
+    vl::VideoFolders videoFolders_;  // each video's folder, so the next take of it goes beside the last
     std::thread finisher_;
+    std::atomic<bool> finishing_{false};
 };
 
 // Where takes go: %PUBLIC%\Videos\Vidlark Recordings, shared by every account on the PC.

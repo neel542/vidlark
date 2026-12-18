@@ -2,6 +2,7 @@
 
 #include "devices.h"
 #include "picture.h"
+#include "place.h"
 #include "transcript.h"
 
 #include <dwmapi.h>
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <set>
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -20,12 +22,6 @@ namespace app {
 namespace {
 
 constexpr LONGLONG second = 10'000'000;
-
-fs::path exeDir() {
-    std::wstring buffer(32768, L'\0');
-    buffer.resize(GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size())));
-    return fs::path(buffer).parent_path();
-}
 
 // A small BGRA copy of an NV12 picture, for the panel's preview.
 std::vector<BYTE> smallBGRA(const BYTE* nv12, LONG pitch, UINT32 w, UINT32 h, UINT32 outW, UINT32 outH) {
@@ -67,6 +63,9 @@ struct Session::Take {
     LONGLONG t0 = 0;              // the PC's clock when the take started
     long long soundWritten = 0;   // main mic samples in camera.mov so far
     bool sawPicture = false;
+    std::set<std::string> told;   // the problems already logged and told to the panel, each said once a take
+    bool micLost = false;         // the main mic stopped during the take
+    int problems = 0;             // how many problems the panel was told of, for a box that opens later
     // The screen, once it is shared.
     std::unique_ptr<capture::ScreenRecorder> screen;
     bool sharing = false;               // from Share until the screen records, or fails to
@@ -86,13 +85,6 @@ struct Session::Take {
     };
     std::vector<std::unique_ptr<Extra>> extras;
 };
-
-namespace {
-// The main mic and each extra mic are one channel at 48 kHz.
-void placeSound(capture::MovieWriter& writer, long long& written, const int16_t* samples, UINT32 frames, LONGLONG time, LONGLONG t0) {
-    capture::placeSound(writer, written, samples, frames, 1, time, t0, capture::Mic::rate);
-}
-}  // namespace
 
 Session::Session(Post post, RunOnWindowThread onWindowThread)
     : post_(std::move(post)), onWindowThread_(std::move(onWindowThread)), overlay_(std::make_unique<Overlay>()) {}
@@ -115,6 +107,7 @@ void Session::open(const std::string& cameraId, const std::string& micId) {
     micName_.clear();
     const auto cameraList = cameras();
     const auto micList = microphones();
+    std::string openMicId;  // the open mic's own id: two mics can have the same name
     nlohmann::json problems = nlohmann::json::array();
     for (const auto& camera : cameraList) {
         if (!cameraId.empty() && camera["id"] != cameraId) continue;
@@ -136,12 +129,14 @@ void Session::open(const std::string& cameraId, const std::string& micId) {
             mic_ = std::make_unique<capture::Mic>(wide(mic["id"].get<std::string>()), false,
                                                   [this](const int16_t* s, UINT32 n, LONGLONG t, bool q) { onSound(s, n, t, q); });
             micName_ = mic["name"].get<std::string>();
+            openMicId = mic["id"].get<std::string>();
         } catch (const std::exception& error) {
             problems.push_back(mic["name"].get<std::string>() + ": " + error.what());
         }
         break;
     }
-    nlohmann::json opened = {{"type", "opened"}, {"camera", cameraName_}, {"microphone", micName_}, {"problems", problems}};
+    nlohmann::json opened = {{"type", "opened"}, {"camera", cameraName_}, {"microphone", micName_}, {"microphoneId", openMicId},
+                             {"problems", problems}};
     if (camera_) {
         const auto& f = camera_->format();
         opened["size"] = std::to_string(f.width) + " x " + std::to_string(f.height) + ", " + std::to_string(f.fps) + " fps";
@@ -157,42 +152,55 @@ void Session::record(const std::optional<std::string>& title, const std::vector<
     }
     if (finisher_.joinable()) finisher_.join();
     auto take = std::make_unique<Take>();
+    std::string leftOut;                     // the extra mics that would not open, for the panel
+    std::vector<nlohmann::json> micProblems;  // and for the log
     try {
-        std::optional<fs::path> videoFolder;
-        take->folder = vl::newRecordingFolder(recordingsRoot(), videoFolder, title);
+        // Takes of the same video share its folder, as recording-1, recording-2 and on.
+        take->folder = vl::newRecordingFolder(recordingsRoot(), videoFolders_, title);
         const auto started = vl::EventLog::Clock::now();
         take->t0 = MFGetSystemTime();
         take->log = std::make_unique<vl::EventLog>(take->folder / L"events.jsonl", started);
         take->camera = std::make_unique<capture::MovieWriter>(take->folder / L"camera.mov", camera_->format(),
                                                               capture::AudioFormat{capture::Mic::rate, 1, 192000});
-        // Extra mics, each to its own file.
+        // Extra mics, each to its own file. One that will not open is left out, and the take starts without it.
         auto mics = microphones();
         int n = 2;
         for (const auto& id : extraMicIds) {
             auto found = std::find_if(mics.begin(), mics.end(), [&](const auto& m) { return m["id"] == id; });
             if (found == mics.end()) continue;
             auto extra = std::make_unique<Take::Extra>();
-            extra->file = "mic-" + std::to_string(n) + ".m4a";
+            extra->file = "mic-" + std::to_string(n++) + ".m4a";
             extra->name = (*found)["name"].get<std::string>();
-            extra->writer = std::make_unique<capture::MovieWriter>(take->folder / vl::pathFromUtf8(extra->file), std::nullopt,
-                                                                   capture::AudioFormat{capture::Mic::rate, 1, 192000});
-            Take::Extra* raw = extra.get();
-            Take* takeRaw = take.get();
-            extra->mic = std::make_unique<capture::Mic>(wide(id), false, [this, raw, takeRaw](const int16_t* s, UINT32 frames, LONGLONG t, bool) {
-                std::lock_guard lock(takeMutex_);
-                if (!recording_ || !raw->writer) return;
-                if (!raw->started) {
-                    raw->started = true;
-                    takeRaw->log->write({{"type", "mic-start"}, {"file", raw->file},
-                                         {"at", std::round(std::max(0.0, double(t - takeRaw->t0) / second) * 1000) / 1000}});
-                }
-                try {
-                    placeSound(*raw->writer, raw->written, s, frames, t, takeRaw->t0);
-                } catch (...) {
-                }
-            });
+            const fs::path file = take->folder / vl::pathFromUtf8(extra->file);
+            try {
+                extra->writer = std::make_unique<capture::MovieWriter>(file, std::nullopt, capture::AudioFormat{capture::Mic::rate, 1, 192000});
+                Take::Extra* raw = extra.get();
+                Take* takeRaw = take.get();
+                extra->mic = std::make_unique<capture::Mic>(wide(id), false, [this, raw, takeRaw](const int16_t* s, UINT32 frames, LONGLONG t, bool) {
+                    std::lock_guard lock(takeMutex_);
+                    if (!recording_ || !raw->writer) return;
+                    if (!raw->started) {
+                        raw->started = true;
+                        // Where the file begins in camera time. That is the take's start, not this moment:
+                        // the wait for the first sound is silence in the file (core/place.h).
+                        const double at = vl::placedStart((t - takeRaw->t0) * capture::Mic::rate / second, capture::Mic::rate);
+                        takeRaw->log->write({{"type", "mic-start"}, {"file", raw->file}, {"at", std::round(at * 1000) / 1000}});
+                    }
+                    try {
+                        capture::placeSound(*raw->writer, raw->written, s, frames, 1, t, takeRaw->t0, capture::Mic::rate);
+                    } catch (const std::exception& error) {
+                        noteProblem(*takeRaw, "mic-error", raw->file, raw->name + " is not being saved", error.what());
+                    }
+                });
+            } catch (const std::exception& error) {
+                micProblems.push_back({{"type", "mic-error"}, {"file", extra->file}, {"message", error.what()}});
+                leftOut += (leftOut.empty() ? "" : " ") + extra->name + " could not open, so this take is recording without it (" + error.what() + ").";
+                extra.reset();  // closes the file it had started, which then goes
+                std::error_code gone;
+                fs::remove(file, gone);
+                continue;
+            }
             take->extras.push_back(std::move(extra));
-            n++;
         }
 
         nlohmann::json extraMics = nlohmann::json::array();
@@ -203,6 +211,7 @@ void Session::record(const std::optional<std::string>& title, const std::vector<
                           {"computer", "Windows"}, {"cameraClock", camera_->clockSource()}},
                          started);
         take->log->write({{"type", "show"}, {"what", "camera"}}, started);
+        for (const auto& problem : micProblems) take->log->write(problem, started);
     } catch (const std::exception& error) {
         post_({{"type", "problem"}, {"message", std::string("The take could not start: ") + error.what()}});
         return;
@@ -212,9 +221,24 @@ void Session::record(const std::optional<std::string>& title, const std::vector<
         std::lock_guard lock(takeMutex_);
         take_ = std::move(take);
         recording_ = true;
+        // Said with the lock held: a capture thread's first problem can then only come after it, and
+        // the panel, which starts each take with no problems, does not lose it.
+        post_({{"type", "recording"}, {"folder", vl::utf8(lastTake_)}});
+        if (!leftOut.empty()) {
+            take_->problems++;
+            post_({{"type", "take-problem"}, {"message", leftOut}});
+        }
     }
-    post_({{"type", "recording"}, {"folder", vl::utf8(lastTake_)}});
     post_(takeState());
+}
+
+// With takeMutex_ held. The first failed write to a file is logged and told to the panel. The same
+// failure on every picture after it is not, so a full disk does not fill the log 30 times a second.
+void Session::noteProblem(Take& take, const char* type, const std::string& file, const std::string& said, const std::string& why) {
+    if (!take.told.insert(file + ": " + said).second) return;
+    take.problems++;
+    take.log->write({{"type", type}, {"file", file}, {"message", why}});
+    post_({{"type", "take-problem"}, {"message", said + " (" + why + "). Stop the take, check the disk has room, and record again."}});
 }
 
 void Session::onFrame(IMFSample* sample, LONGLONG time) {
@@ -256,7 +280,7 @@ void Session::onFrame(IMFSample* sample, LONGLONG time) {
         take_->camera->writeVideo(sample);
         take_->sawPicture = true;
     } catch (const std::exception& error) {
-        take_->log->write({{"type", "camera-error"}, {"file", "camera.mov"}, {"message", error.what()}});
+        noteProblem(*take_, "camera-error", "camera.mov", "The camera's picture is not being saved", error.what());
     }
 }
 
@@ -264,8 +288,9 @@ void Session::onSound(const int16_t* samples, UINT32 frames, LONGLONG time, bool
     std::lock_guard lock(takeMutex_);
     if (!recording_ || !take_ || !take_->camera) return;
     try {
-        placeSound(*take_->camera, take_->soundWritten, samples, frames, time, take_->t0);
-    } catch (...) {
+        capture::placeSound(*take_->camera, take_->soundWritten, samples, frames, 1, time, take_->t0, capture::Mic::rate);
+    } catch (const std::exception& error) {
+        noteProblem(*take_, "camera-error", "camera.mov", "The microphone's sound is not being saved", error.what());
     }
     // The same mic goes into screen.mov's first sound track: that is how the two files line up.
     if (take_->screen) take_->screen->addMic(samples, frames, time);
@@ -288,6 +313,7 @@ nlohmann::json Session::takeState() {
         state["showing"] = take_->showingScreen ? "screen" : "camera";
         state["sound"] = take_->computerSound;
         state["hearsComputer"] = take_->screen ? take_->screen->hearsComputer() : true;
+        state["problems"] = take_->problems;
     }
     return state;
 }
@@ -463,14 +489,36 @@ void Session::tick() {
     }
 
     nlohmann::json message = {{"type", "tick"}};
+    const bool micOk = mic_ && mic_->running();
     if (mic_) {
         message["level"] = mic_->levelDb();
         message["peak"] = mic_->peakDb();
     }
+    message["micOk"] = micOk;
     message["cameraOk"] = camera_ && camera_->running();
     if (recording_) {
-        std::lock_guard lock(takeMutex_);
-        if (take_) message["seconds"] = double(MFGetSystemTime() - take_->t0) / second;
+        bool lostNow = false;
+        {
+            std::lock_guard lock(takeMutex_);
+            if (take_) {
+                message["seconds"] = double(MFGetSystemTime() - take_->t0) / second;
+                if (!micOk && !take_->micLost) {
+                    take_->micLost = lostNow = true;
+                    take_->problems++;
+                    take_->log->write({{"type", "mic-error"}, {"file", "camera.mov"}, {"message", "the microphone stopped, so the sound is silent from here"}});
+                }
+            }
+        }
+        if (lostNow) {
+            post_({{"type", "take-problem"},
+                   {"message", "The microphone stopped, so the take has no sound from here. Stop the take, check the microphone, and record again."}});
+        }
+        // The mic is gone (unplugged, or disabled): silence stands in for it, so camera.mov and
+        // screen.mov keep a sound track that is up to time, and both files keep going to disk.
+        if (!micOk) {
+            static const std::vector<int16_t> quiet(capture::Mic::rate / 20);  // 50 ms, the time between two ticks
+            onSound(quiet.data(), static_cast<UINT32>(quiet.size()), MFGetSystemTime() - second / 20, true);
+        }
     }
     post_(message);
 }
@@ -497,33 +545,58 @@ void Session::stop() {
         take->screen.reset();
     }
     overlay_->hide();
-    try {
-        take->camera->finish();
-        for (auto& extra : take->extras) extra->writer->finish();
-    } catch (const std::exception& error) {
-        take->log->write({{"type", "camera-error"}, {"file", "camera.mov"}, {"message", error.what()}});
+    // Each file is closed on its own, so one that fails does not leave the others unfinished. What went
+    // wrong here is told to the panel too, which says it again once the take is finished.
+    std::vector<std::string> wrong;
+    auto closeFile = [&take, &wrong](capture::MovieWriter& writer, const char* type, const std::string& file, const std::string& said) {
+        try {
+            writer.finish();
+        } catch (const std::exception& error) {
+            take->log->write({{"type", type}, {"file", file}, {"message", error.what()}});
+            wrong.push_back(said + " (" + error.what() + "). Play it before you rely on it.");
+        }
+    };
+    closeFile(*take->camera, "camera-error", "camera.mov", "camera.mov could not be closed properly");
+    for (auto& extra : take->extras) {
+        if (extra->written > 0) {
+            closeFile(*extra->writer, "mic-error", extra->file, extra->name + "'s file, " + extra->file + ", could not be closed properly");
+            continue;
+        }
+        wrong.push_back(extra->name + " sent no sound, so this take has no file for it.");
+        // A mic that sent nothing all take leaves no file, as on the Mac.
+        extra->writer.reset();
+        std::error_code gone;
+        fs::remove(take->folder / vl::pathFromUtf8(extra->file), gone);
+        take->log->write({{"type", "mic-error"}, {"file", extra->file}, {"message", "the microphone sent no sound, so there is no file"}});
     }
     const fs::path folder = take->folder;
     take.reset();
+    for (const auto& message : wrong) post_({{"type", "take-problem"}, {"message", message}});
     post_({{"type", "stopped"}, {"folder", vl::utf8(folder)}});
     post_(takeState());
     if (finisher_.joinable()) finisher_.join();
+    finishing_ = true;
     finisher_ = std::thread([this, folder] { runFinisher(folder); });
 }
 
 void Session::runFinisher(fs::path folder) {
     // The take's files are already on disk, so a problem here is reported and never ends Vidlark.
+    nlohmann::json finished;
     try {
-        finishTake(folder);
+        finished = finishTake(folder);
     } catch (const std::exception& error) {
-        post_({{"type", "finished"}, {"ok", false}, {"message", std::string("The take could not be finished: ") + error.what()},
-               {"folder", vl::utf8(folder)}});
+        finished = {{"type", "finished"}, {"ok", false}, {"message", std::string("The take could not be finished: ") + error.what()},
+                    {"folder", vl::utf8(folder)}};
     } catch (...) {
-        post_({{"type", "finished"}, {"ok", false}, {"message", "The take could not be finished."}, {"folder", vl::utf8(folder)}});
+        finished = {{"type", "finished"}, {"ok", false}, {"message", "The take could not be finished."}, {"folder", vl::utf8(folder)}};
     }
+    // The result is on its way to the panel before finishing_ is cleared, so a Close cannot come
+    // between the two and take the window away with the result unseen.
+    post_(finished);
+    finishing_ = false;
 }
 
-void Session::finishTake(fs::path folder) {
+nlohmann::json Session::finishTake(fs::path folder) {
     // The computer's sound into screen.mov first, so the folder holds the same files as a Mac take.
     std::error_code unreadable;
     if (fs::exists(capture::ScreenRecorder::soundFile(folder / L"screen.mov"), unreadable)) {
@@ -537,7 +610,7 @@ void Session::finishTake(fs::path folder) {
         }
         if (!merged) post_({{"type", "finishing"}, {"line", problem}});
     }
-    const fs::path tool = exeDir() / L"vidlark-finish.exe";
+    const fs::path tool = vl::exeDir() / L"vidlark-finish.exe";
     std::wstring command = L"\"" + tool.wstring() + L"\" \"" + folder.wstring() + L"\"";
     // Without the speech model there is no transcript to write, so the take finishes without one.
     const bool transcribe = vl::findModel(std::nullopt).path.has_value();
@@ -554,8 +627,7 @@ void Session::finishTake(fs::path folder) {
     if (!CreateProcessW(tool.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
         CloseHandle(readEnd);
         CloseHandle(writeEnd);
-        post_({{"type", "finished"}, {"ok", false}, {"message", "vidlark-finish.exe could not start"}, {"folder", vl::utf8(folder)}});
-        return;
+        return {{"type", "finished"}, {"ok", false}, {"message", "vidlark-finish.exe could not start"}, {"folder", vl::utf8(folder)}};
     }
     CloseHandle(writeEnd);
     std::string pending, last;
@@ -578,7 +650,7 @@ void Session::finishTake(fs::path folder) {
     const bool ok = last.rfind("DONE", 0) == 0;
     std::string message = ok ? "Every file is ready." : last.rfind("FAIL ", 0) == 0 ? last.substr(5) : last;
     if (ok && !transcribe) message += " There is no transcript yet: the speech model is not downloaded.";
-    post_({{"type", "finished"}, {"ok", ok}, {"message", message}, {"folder", vl::utf8(folder)}});
+    return {{"type", "finished"}, {"ok", ok}, {"message", message}, {"folder", vl::utf8(folder)}};
 }
 
 }  // namespace app
