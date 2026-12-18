@@ -39,6 +39,8 @@ in plain words.
 - Run the tests with `SKIP_FIXTURE=1 bash Tests/run_tests.sh` (leave out `SKIP_FIXTURE=1` the first
   time, so the test videos get built). The transcript checks need the whisper model; without it
   they fail, and that is expected.
+- Check the phone link with no phone, camera or mic (Vidlark must be closed):
+  `python3 Tests/phone_link_test.py dist/Vidlark.app/Contents/MacOS/Vidlark`.
 - See the screens without recording anything: `dist/Vidlark.app/Contents/MacOS/Vidlark --snapshot <folder>`.
 
 ## Build and check on Windows

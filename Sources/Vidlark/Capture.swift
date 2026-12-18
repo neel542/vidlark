@@ -297,7 +297,11 @@ final class CameraRecorder: NSObject {
             startedOnce = Once()
             // Give a just-changed session half a second to settle before the file opens.
             let wait = max(0, settled - CACurrentMediaTime())
-            queue.asyncAfter(deadline: .now() + wait) { [self] in movie.startRecording(to: url, recordingDelegate: self) }
+            // A take stopped while this waits has nobody left to close the file, so it does not open.
+            queue.asyncAfter(deadline: .now() + wait) { [self] in
+                guard taking else { return }
+                movie.startRecording(to: url, recordingDelegate: self)
+            }
         }
     }
 

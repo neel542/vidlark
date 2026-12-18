@@ -485,6 +485,8 @@ function makeOutput(w, h) {
     }
     if (needKey) { if (chunk.type !== "key") return; needKey = false; }
     if (offset === null) return;
+    // Every whole picture goes with its format, so a Vidlark that was just reopened can show it.
+    if (chunk.type === "key" && formatRec) queue.push(formatRec);
     const rec = pictureRecord(chunk, chunk.timestamp / 1000 + offset);
     queue.push(rec); queued += rec.byteLength;
   };
