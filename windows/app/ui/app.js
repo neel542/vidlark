@@ -8,7 +8,8 @@ let devices = { cameras: [], microphones: [] };
 let opened = { camera: "", microphone: "" };
 let cameraAlive = true; // false once an opened camera stops sending pictures
 let micAlive = true; // false once the opened microphone is gone (unplugged, or disabled in Windows)
-let reopening = false; // Vidlark, not the person, asked for the camera and mic to be opened again
+let reopening = ""; // set when Vidlark, not the person, asked for the camera and mic to be opened again: "auto", or "again" for the one more try below
+let tryAgain = false; // a try found no mic at all: the next device list brings one more try, even an unchanged list
 let lostMic = null; // the mic that stopped ({ id, name }), kept until a mic is open again or she picks one
 let heard = false; // the C++ side has said once what it opened
 let takeProblems = []; // what went wrong during this take, said again when it is finished
@@ -264,7 +265,8 @@ $("camera").addEventListener("change", () => send({ type: "open", camera: $("cam
 $("mic").addEventListener("change", () => {
   // She picked a mic herself: nothing is waiting to be tried again, and nothing was swapped.
   lostMic = null;
-  reopening = false;
+  reopening = "";
+  tryAgain = false;
   send({ type: "open", camera: $("camera").value, microphone: $("mic").value });
 });
 
@@ -273,7 +275,13 @@ const handlers = {
     // Asked for again every few seconds, so the lists are only rebuilt when something was plugged in or out.
     const same = JSON.stringify([m.cameras, m.microphones, m.screens]) === JSON.stringify([devices.cameras, devices.microphones, devices.screens]);
     devices = m;
-    if (same) return;
+    if (same) {
+      // A mic can be back before any list showed it gone, so the list looks unchanged. After a try
+      // that found no mic, this list brings one more try. Only one, so a mic that is listed but
+      // will not open is not tried every few seconds.
+      if (tryAgain) reopenLost("again");
+      return;
+    }
     fill($("camera"), m.cameras || [], opened.camera);
     fill($("mic"), m.microphones || [], opened.microphone);
     showShareTarget();
@@ -286,7 +294,8 @@ const handlers = {
     // Two mics can have the same name, so it is the mic's own id that tells them apart.
     const other = lostMic && (m.microphoneId && lostMic.id ? m.microphoneId !== lostMic.id : m.microphone !== lostMic.name);
     const swapped = reopening && m.microphone && other;
-    reopening = false;
+    tryAgain = reopening === "auto" && !m.microphone && !!lostMic;
+    reopening = "";
     opened = m;
     cameraAlive = true;
     micAlive = true;
@@ -409,11 +418,12 @@ const handlers = {
 // stopped (unplugged, or disabled) is opened again. One that is no longer there gives way to the first
 // one that is, and for a microphone the panel says so. With none open at all, as after a try that found
 // nothing, the next one to show up is opened.
-function reopenLost() {
+function reopenLost(how = "auto") {
+  tryAgain = false;
   const camera = (!cameraAlive || !opened.camera) && devices.cameras && devices.cameras.length;
   const mic = (!micAlive || !opened.microphone) && devices.microphones && devices.microphones.length;
   if (!heard || phase !== "idle" || !(camera || mic)) return;
-  reopening = true;
+  reopening = how;
   send({ type: "open", camera: $("camera").value, microphone: $("mic").value });
 }
 

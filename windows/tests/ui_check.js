@@ -150,6 +150,22 @@ console.log("The panel, when a mic is lost and found (app.js)");
     "the same mic coming back turns Record on, with no talk of a swap");
   check(said().includes("Every file is ready.") && !!q.$("show-take"), "and the last take's result is still there");
 
+  // The mic drops out and is back before any list showed it gone: the list never changes.
+  q.say({ type: "tick", level: -160, cameraOk: true, micOk: false });
+  q.focus();
+  q.say({ type: "opened", camera: "Cam", microphone: "", microphoneId: "", size: "", problems: [] });
+  q.sent.length = 0;
+  q.say({ type: "devices", cameras: cams, microphones: [usb], screens });
+  check(q.sent.filter((m) => m.type === "open").length === 1, "after a try that found no mic, an unchanged device list brings one more try");
+  q.say({ type: "opened", camera: "Cam", microphone: "", microphoneId: "", size: "", problems: [] });
+  q.sent.length = 0;
+  q.say({ type: "devices", cameras: cams, microphones: [usb], screens });
+  q.say({ type: "devices", cameras: cams, microphones: [usb], screens });
+  check(!q.sent.some((m) => m.type === "open"), "but only one: a mic that keeps failing is not tried on every list");
+  q.focus();
+  q.say({ type: "opened", camera: "Cam", microphone: "USB mic", microphoneId: "usb-1", size: "", problems: [] });
+  check(q.$("record").disabled === false && !said().includes("The microphone stopped"), "and coming back to the window still gets the mic back");
+
   // Two mics with one name: the one that takes over is a different mic, and that is said.
   q.say({ type: "tick", level: -160, cameraOk: true, micOk: false });
   q.say({ type: "devices", cameras: cams, microphones: [twin], screens });
