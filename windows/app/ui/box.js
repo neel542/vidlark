@@ -32,6 +32,8 @@ function show() {
   if (take.sharing) $("note").textContent = "Starting the screen…";
   else if (ready && take.hearsComputer === false && take.sound) $("note").textContent = "This PC has no sound to record.";
   else if ($("note").textContent === "Starting the screen…") $("note").textContent = "";
+  // A problem from before this box opened is still a problem. The panel has the words.
+  if (take.problems && !$("note").textContent) $("note").textContent = "A problem with this take. Click Vidlark.";
 }
 
 $("me").addEventListener("click", () => send({ type: "show", what: "camera" }));

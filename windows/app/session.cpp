@@ -65,6 +65,7 @@ struct Session::Take {
     bool sawPicture = false;
     std::set<std::string> told;   // the problems already logged and told to the panel, each said once a take
     bool micLost = false;         // the main mic stopped during the take
+    int problems = 0;             // how many problems the panel was told of, for a box that opens later
     // The screen, once it is shared.
     std::unique_ptr<capture::ScreenRecorder> screen;
     bool sharing = false;               // from Share until the screen records, or fails to
@@ -106,6 +107,7 @@ void Session::open(const std::string& cameraId, const std::string& micId) {
     micName_.clear();
     const auto cameraList = cameras();
     const auto micList = microphones();
+    std::string openMicId;  // the open mic's own id: two mics can have the same name
     nlohmann::json problems = nlohmann::json::array();
     for (const auto& camera : cameraList) {
         if (!cameraId.empty() && camera["id"] != cameraId) continue;
@@ -127,12 +129,14 @@ void Session::open(const std::string& cameraId, const std::string& micId) {
             mic_ = std::make_unique<capture::Mic>(wide(mic["id"].get<std::string>()), false,
                                                   [this](const int16_t* s, UINT32 n, LONGLONG t, bool q) { onSound(s, n, t, q); });
             micName_ = mic["name"].get<std::string>();
+            openMicId = mic["id"].get<std::string>();
         } catch (const std::exception& error) {
             problems.push_back(mic["name"].get<std::string>() + ": " + error.what());
         }
         break;
     }
-    nlohmann::json opened = {{"type", "opened"}, {"camera", cameraName_}, {"microphone", micName_}, {"problems", problems}};
+    nlohmann::json opened = {{"type", "opened"}, {"camera", cameraName_}, {"microphone", micName_}, {"microphoneId", openMicId},
+                             {"problems", problems}};
     if (camera_) {
         const auto& f = camera_->format();
         opened["size"] = std::to_string(f.width) + " x " + std::to_string(f.height) + ", " + std::to_string(f.fps) + " fps";
@@ -217,16 +221,22 @@ void Session::record(const std::optional<std::string>& title, const std::vector<
         std::lock_guard lock(takeMutex_);
         take_ = std::move(take);
         recording_ = true;
+        // Said with the lock held: a capture thread's first problem can then only come after it, and
+        // the panel, which starts each take with no problems, does not lose it.
+        post_({{"type", "recording"}, {"folder", vl::utf8(lastTake_)}});
+        if (!leftOut.empty()) {
+            take_->problems++;
+            post_({{"type", "take-problem"}, {"message", leftOut}});
+        }
     }
-    post_({{"type", "recording"}, {"folder", vl::utf8(lastTake_)}});
     post_(takeState());
-    if (!leftOut.empty()) post_({{"type", "take-problem"}, {"message", leftOut}});
 }
 
 // With takeMutex_ held. The first failed write to a file is logged and told to the panel. The same
 // failure on every picture after it is not, so a full disk does not fill the log 30 times a second.
 void Session::noteProblem(Take& take, const char* type, const std::string& file, const std::string& said, const std::string& why) {
     if (!take.told.insert(file + ": " + said).second) return;
+    take.problems++;
     take.log->write({{"type", type}, {"file", file}, {"message", why}});
     post_({{"type", "take-problem"}, {"message", said + " (" + why + "). Stop the take, check the disk has room, and record again."}});
 }
@@ -303,6 +313,7 @@ nlohmann::json Session::takeState() {
         state["showing"] = take_->showingScreen ? "screen" : "camera";
         state["sound"] = take_->computerSound;
         state["hearsComputer"] = take_->screen ? take_->screen->hearsComputer() : true;
+        state["problems"] = take_->problems;
     }
     return state;
 }
@@ -493,6 +504,7 @@ void Session::tick() {
                 message["seconds"] = double(MFGetSystemTime() - take_->t0) / second;
                 if (!micOk && !take_->micLost) {
                     take_->micLost = lostNow = true;
+                    take_->problems++;
                     take_->log->write({{"type", "mic-error"}, {"file", "camera.mov"}, {"message", "the microphone stopped, so the sound is silent from here"}});
                 }
             }
@@ -533,20 +545,24 @@ void Session::stop() {
         take->screen.reset();
     }
     overlay_->hide();
-    // Each file is closed on its own, so one that fails does not leave the others unfinished.
-    auto closeFile = [&take](capture::MovieWriter& writer, const char* type, const std::string& file) {
+    // Each file is closed on its own, so one that fails does not leave the others unfinished. What went
+    // wrong here is told to the panel too, which says it again once the take is finished.
+    std::vector<std::string> wrong;
+    auto closeFile = [&take, &wrong](capture::MovieWriter& writer, const char* type, const std::string& file, const std::string& said) {
         try {
             writer.finish();
         } catch (const std::exception& error) {
             take->log->write({{"type", type}, {"file", file}, {"message", error.what()}});
+            wrong.push_back(said + " (" + error.what() + "). Play it before you rely on it.");
         }
     };
-    closeFile(*take->camera, "camera-error", "camera.mov");
+    closeFile(*take->camera, "camera-error", "camera.mov", "camera.mov could not be closed properly");
     for (auto& extra : take->extras) {
         if (extra->written > 0) {
-            closeFile(*extra->writer, "mic-error", extra->file);
+            closeFile(*extra->writer, "mic-error", extra->file, extra->name + "'s file, " + extra->file + ", could not be closed properly");
             continue;
         }
+        wrong.push_back(extra->name + " sent no sound, so this take has no file for it.");
         // A mic that sent nothing all take leaves no file, as on the Mac.
         extra->writer.reset();
         std::error_code gone;
@@ -555,6 +571,7 @@ void Session::stop() {
     }
     const fs::path folder = take->folder;
     take.reset();
+    for (const auto& message : wrong) post_({{"type", "take-problem"}, {"message", message}});
     post_({{"type", "stopped"}, {"folder", vl::utf8(folder)}});
     post_(takeState());
     if (finisher_.joinable()) finisher_.join();
@@ -573,9 +590,10 @@ void Session::runFinisher(fs::path folder) {
     } catch (...) {
         finished = {{"type", "finished"}, {"ok", false}, {"message", "The take could not be finished."}, {"folder", vl::utf8(folder)}};
     }
-    // Cleared before the panel hears, so a window that stayed open for this can close at once.
-    finishing_ = false;
+    // The result is on its way to the panel before finishing_ is cleared, so a Close cannot come
+    // between the two and take the window away with the result unseen.
     post_(finished);
+    finishing_ = false;
 }
 
 nlohmann::json Session::finishTake(fs::path folder) {

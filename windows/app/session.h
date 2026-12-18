@@ -51,7 +51,7 @@ public:
     // The take's state for the recording box and the panel: {"type": "take", ...}.
     nlohmann::json takeState();
     bool recording() const { return recording_; }
-    // True from Stop until vidlark-finish is done with the take. The window stays open that long.
+    // True from Stop until "finished" is on its way to the panel. The window stays open that long.
     bool finishing() const { return finishing_; }
     // Called about 20 times a second from the window's timer: the meter, and the clock while recording.
     void tick();

@@ -112,7 +112,79 @@ p.say({ type: "stopped" });
 p.say({ type: "finished", ok: true, message: "Every file is ready.", folder: "C:\\Recordings\\take 2" });
 check(!status().includes("Other mic could not be opened") && !status().includes('class="bad"'), "the next take starts with no problems carried over");
 
+console.log("The panel, when a mic is lost and found (app.js)");
+{
+  const q = page("index.html");
+  q.load("app.js");
+  const said = () => q.$("status").innerHTML;
+  const cams = [{ id: "c1", name: "Cam" }], screens = [{ id: 1, name: "Screen 1", primary: true }];
+  const usb = { id: "usb-1", name: "USB mic" }, twin = { id: "usb-2", name: "USB mic" };
+  q.say({ type: "devices", cameras: cams, microphones: [usb], screens });
+  check(!q.sent.some((m) => m.type === "open"), "before the app has said what it opened, the panel opens nothing by itself");
+  q.say({ type: "opened", camera: "Cam", microphone: "USB mic", microphoneId: "usb-1", size: "", problems: [] });
+
+  // A take is finished, then the mic stops: the take's result and its button stay.
+  q.say({ type: "recording" });
+  q.say({ type: "stopped" });
+  q.say({ type: "finished", ok: true, message: "Every file is ready.", folder: "C:\\Recordings\\a" });
+  q.say({ type: "tick", level: -160, cameraOk: true, micOk: false });
+  check(said().includes("The microphone stopped") && said().includes("Every file is ready.") && !!q.$("show-take"),
+    "a mic that stops after a take leaves the take's result and its button on screen");
+  q.sent.length = 0;
+  q.$("show-take").click();
+  check(q.sent.length === 1 && q.sent[0].folder === "C:\\Recordings\\a", "and the button still shows that take");
+
+  // She comes back to the window before the list has caught up: the try finds no mic.
+  q.sent.length = 0;
+  q.focus();
+  check(q.sent.some((m) => m.type === "open"), "coming back to the window tries the mic again");
+  q.say({ type: "opened", camera: "Cam", microphone: "", microphoneId: "", size: "", problems: [] });
+  check(q.$("record").disabled === true && said().includes("The microphone stopped") && !!q.$("show-take"),
+    "a try that finds no mic still says the mic stopped, with Record off");
+  q.say({ type: "devices", cameras: cams, microphones: [], screens });
+  q.sent.length = 0;
+  q.say({ type: "devices", cameras: cams, microphones: [usb], screens });
+  check(q.sent.some((m) => m.type === "open"), "and when the mic is plugged back in, it is tried again");
+  q.say({ type: "opened", camera: "Cam", microphone: "USB mic", microphoneId: "usb-1", size: "", problems: [] });
+  check(q.$("record").disabled === false && !said().includes("The microphone stopped") && !said().includes("is using"),
+    "the same mic coming back turns Record on, with no talk of a swap");
+  check(said().includes("Every file is ready.") && !!q.$("show-take"), "and the last take's result is still there");
+
+  // Two mics with one name: the one that takes over is a different mic, and that is said.
+  q.say({ type: "tick", level: -160, cameraOk: true, micOk: false });
+  q.say({ type: "devices", cameras: cams, microphones: [twin], screens });
+  q.say({ type: "opened", camera: "Cam", microphone: "USB mic", microphoneId: "usb-2", size: "", problems: [] });
+  check(said().includes("so Vidlark is using USB mic now"), "another mic with the same name taking over is said as a swap");
+
+  // A mic she picks herself is her choice, not a swap.
+  q.say({ type: "tick", level: -160, cameraOk: true, micOk: false });
+  (q.$("mic").listeners.change || []).forEach((f) => f({}));
+  q.say({ type: "opened", camera: "Cam", microphone: "Other", microphoneId: "m9", size: "", problems: [] });
+  check(!said().includes("is using"), "a mic picked by hand after a loss is not called a swap");
+
+  // Closed during a take that then cannot be finished: the window stays, and says why.
+  q.say({ type: "recording" });
+  q.say({ type: "stopped" });
+  q.say({ type: "closing" });
+  q.say({ type: "finished", ok: false, message: "vidlark-finish.exe could not start", folder: "C:\\Recordings\\b" });
+  check(said().includes("vidlark-finish.exe could not start") && said().includes("Vidlark did not close") && !!q.$("show-take"),
+    "a take that could not be finished after Close keeps the window, the reason and the way to the files");
+  q.say({ type: "recording" });
+  q.say({ type: "stopped" });
+  check(!said().includes("closes by itself"), "and the next take is not told that Vidlark is closing");
+}
+
 console.log("The recording box (box.js)");
+{
+  const c = page("box.html");
+  c.load("box.js");
+  c.say({ type: "take", recording: true, hasScreen: true, showing: "screen", problems: 1 });
+  check(c.$("note").textContent === "A problem with this take. Click Vidlark.", "a box that opens after a problem still says the take has one");
+  const d = page("box.html");
+  d.load("box.js");
+  d.say({ type: "take", recording: true, hasScreen: true, showing: "screen", problems: 0 });
+  check(d.$("note").textContent === "", "and a take with no problems has an empty note");
+}
 const b = page("box.html");
 b.load("box.js");
 b.say({ type: "take", recording: true, hasScreen: true, showing: "screen" });

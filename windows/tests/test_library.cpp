@@ -73,6 +73,29 @@ TEST("takes with the same title share a video folder, as recording-1, recording-
     fs::remove_all(root);
 }
 
+TEST("a video folder swapped for a link to somewhere else is not written into") {
+    fs::path root = tempDir("vidlark-takes-link"), elsewhere = tempDir("vidlark-elsewhere");
+    vl::VideoFolders videos;
+    fs::path first = vl::newRecordingFolder(root, videos, std::string("Fix a listing"));
+    const fs::path video = first.parent_path();
+    fs::remove_all(video);
+    std::error_code ec;
+    fs::create_directory_symlink(elsewhere, video, ec);
+    // Making a link needs a right some Windows accounts do not have: nothing to check without one.
+    if (!ec) {
+        fs::path next = vl::newRecordingFolder(root, videos, std::string("Fix a listing"));
+        CHECK(fs::is_empty(elsewhere));
+        CHECK(fs::canonical(next.parent_path().parent_path()) == fs::canonical(root));
+        CHECK(vl::utf8(next.filename()) == "recording-1");
+        // The new folder is the video's folder from here on.
+        fs::path after = vl::newRecordingFolder(root, videos, std::string("Fix a listing"));
+        CHECK(after.parent_path() == next.parent_path());
+        CHECK(vl::utf8(after.filename()) == "recording-2");
+    }
+    fs::remove_all(root);
+    fs::remove_all(elsewhere);
+}
+
 TEST("folderInside passes only folders at or under the root") {
     fs::path base = tempDir("vidlark-inside");
     fs::path root = base / "Vidlark Recordings";

@@ -102,10 +102,22 @@ fs::path newRecordingFolder(const fs::path& root, std::optional<fs::path>& video
     return take;
 }
 
+// True while `folder` is a real folder straight inside `root`, not a link that leads somewhere else.
+static bool stillInside(const fs::path& root, const fs::path& folder) {
+    std::error_code ec;
+    const fs::path base = fs::canonical(root, ec);
+    if (ec) return false;
+    const fs::path real = fs::canonical(folder, ec);
+    return !ec && fs::is_directory(real, ec) && real.parent_path() == base;
+}
+
 fs::path newRecordingFolder(const fs::path& root, VideoFolders& videos, const std::optional<std::string>& title) {
     std::optional<fs::path> videoFolder;
     if (title) {
-        if (auto used = videos.find(*title); used != videos.end()) videoFolder = used->second;
+        // A folder swapped since the last take for a link to somewhere else is not written into: the
+        // take gets a new folder in the recordings folder instead.
+        auto used = videos.find(*title);
+        if (used != videos.end() && stillInside(root, used->second)) videoFolder = used->second;
     }
     fs::path take = newRecordingFolder(root, videoFolder, title);
     if (title && videoFolder) videos[*title] = *videoFolder;

@@ -26,8 +26,8 @@ fs::path newRecordingFolder(const fs::path& root, std::optional<fs::path>& video
 // The video folders used since the app opened, by title.
 using VideoFolders = std::map<std::string, fs::path>;
 // The same, for an app that only knows the title typed for each take: a take with a title used before
-// goes into that video's folder as the next recording-N, while the folder still exists. A new title
-// starts a new video folder, and so does every take with no title.
+// goes into that video's folder as the next recording-N, while that is still a real folder straight
+// inside `root`. A new title starts a new video folder, and so does every take with no title.
 fs::path newRecordingFolder(const fs::path& root, VideoFolders& videos, const std::optional<std::string>& title);
 
 // `folder` with links and ".." worked out, when it is a folder that exists at or under `root`; nothing

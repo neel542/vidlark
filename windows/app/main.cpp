@@ -332,7 +332,12 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         const std::wstring wide = app::wide(*text);
         if (webview) webview->PostWebMessageAsJson(wide.c_str());
         if (boxView) boxView->PostWebMessageAsJson(wide.c_str());
-        if (type == "finished" && closeWhenFinished) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        // A window that stayed open for this take closes now. If the take could not be finished it
+        // stays, so what went wrong and the way to the take's files are still there to read.
+        if (type == "finished" && closeWhenFinished) {
+            closeWhenFinished = false;
+            if (message.value("ok", false)) DestroyWindow(hwnd);
+        }
         return 0;
     }
     case runMessageId: {
