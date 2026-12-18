@@ -58,6 +58,7 @@ final class RemoteControl: ObservableObject {
 
     private let defaults: UserDefaults
     private var active = false
+    private var startOnly = false
     fileprivate var monitor: Any?
     fileprivate var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
@@ -96,9 +97,11 @@ final class RemoteControl: ObservableObject {
         reconcile()
     }
 
-    /// On for a take only. Learned buttons then run their action and do nothing else.
-    func setActive(_ on: Bool) {
-        var changed = on != active
+    /// On for a take: learned buttons then run their action and do nothing else. Between takes
+    /// (`startOnly`) only Start is taken from other apps, so a button learned for Next line stays
+    /// the Page Down or volume key it is everywhere else.
+    func setActive(_ on: Bool, startOnly: Bool = false) {
+        var changed = on != active || startOnly != self.startOnly
         if on {
             refreshTrust()
             if learning != nil { learning = nil; changed = true }
@@ -108,6 +111,7 @@ final class RemoteControl: ObservableObject {
         // that kept one core busy for the whole take.
         guard changed else { return }
         active = on
+        self.startOnly = startOnly
         held = []
         reconcile()
     }
@@ -132,6 +136,12 @@ final class RemoteControl: ObservableObject {
     /// The action a button runs, if it has been learned.
     func action(for kind: RemoteButton.Kind) -> RemoteAction? {
         buttons.first { $0.value.kind == kind }?.key
+    }
+
+    /// The action a press runs right now, or nil to leave the press to whoever it was meant for.
+    private func live(_ kind: RemoteButton.Kind) -> RemoteAction? {
+        guard active, let action = action(for: kind) else { return nil }
+        return !startOnly || action == .startStop || NSApp.isActive ? action : nil
     }
 
     /// Gives `button` to `action`, taking it off any other action first.
@@ -235,7 +245,7 @@ final class RemoteControl: ObservableObject {
             if learning != nil {
                 return heardWhileLearning(kind, isRepeat: isRepeat, characters: NSEvent(cgEvent: event)?.charactersIgnoringModifiers)
             }
-            guard active, let action = action(for: kind) else { return false }
+            guard let action = live(kind) else { return false }
             held.insert(code)
             if !isRepeat { fire(action) }
             return true
@@ -249,7 +259,7 @@ final class RemoteControl: ObservableObject {
                 return key.down && heardWhileLearning(.media(code: key.code), isRepeat: isRepeat, characters: nil)
             }
             // Both the press and the release are swallowed, so the volume never moves.
-            guard active, let action = action(for: .media(code: key.code)) else { return false }
+            guard let action = live(.media(code: key.code)) else { return false }
             if key.down && !isRepeat { fire(action) }
             return true
         }
@@ -287,7 +297,7 @@ final class RemoteControl: ObservableObject {
 
     fileprivate func registerHotKeys() {
         var id: UInt32 = 0
-        for action in RemoteAction.allCases {
+        for action in RemoteAction.allCases where !startOnly || action == .startStop {
             guard case .key(let code, let modifiers)? = buttons[action]?.kind else { continue }
             installHotKeyHandler()
             id += 1
@@ -635,6 +645,21 @@ enum RemoteTest {
             let expected: [RemoteAction] = [.nextLine, .startStop, .nextLine]
             check("Actions ran once per press, repeats and releases ignored", heard == expected, heard.map(\.rawValue).joined(separator: ", "))
             check("The last button heard is shown", take.lastHeard != nil, take.lastHeard ?? "nil")
+
+            // Between takes only Start is taken from other apps. This test runs with no window, so
+            // Vidlark is not the app in front.
+            take.setActive(true, startOnly: true)
+            let idleKey = keyboard(80, down: true, f19Flags).map { take.tapped($0.type, $0) } ?? true
+            let idleKeyUp = keyboard(80, down: false, f19Flags).map { take.tapped($0.type, $0) } ?? true
+            let idleStart = up?.cgEvent.map { take.tapped($0.type, $0) } ?? false
+            _ = upRelease?.cgEvent.map { take.tapped($0.type, $0) }
+            check("Between takes a button learned for Next line stays an ordinary key in other apps",
+                  NSApp.isActive || (!idleKey && !idleKeyUp), "Vidlark in front: \(NSApp.isActive)")
+            check("Between takes Start is still taken", idleStart)
+            take.removeTap()
+            take.unregisterHotKeys()
+            take.registerHotKeys()
+            check("Between takes, without the tap, Next line is not made a hot key", take.hotKeys.isEmpty, "hot keys \(take.hotKeys.count)")
 
             take.setActive(false)
             check("After the take nothing is left listening",

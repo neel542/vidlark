@@ -40,9 +40,6 @@ struct FramingOutcome {
     var meStretches: Int
 }
 
-/// How long the change from camera.mov to screen.mov takes.
-let handoverSeconds = 0.25
-
 /// `sharedLate`: a camera-first take, so screen.mov starts with her camera across the screen and
 /// the change can wait a moment for it.
 func composeVideo(camera: URL, screen: URL, screenOffset: Double, sharedLate: Bool, sound: (url: URL, offset: Double)? = nil,

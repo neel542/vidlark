@@ -230,7 +230,7 @@ struct PanelView: View {
                  : studio.takeHasScreen ? "Starting the camera and screen." : "Starting the camera.")
                 .guidanceStyle()
         case .recording:
-            if let problem = studio.shareProblem, !studio.takeHasScreen {
+            if let problem = studio.shareProblem {
                 Text(problem).guidanceStyle(Palette.amber)
             } else {
                 Text("Recording. Press to stop.").guidanceStyle()

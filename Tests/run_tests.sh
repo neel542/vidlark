@@ -8,9 +8,14 @@ ROOT="$(dirname "$HERE")"
 OUT="$HERE/fixtures/out"
 PY=/usr/bin/python3
 
+# ffmpeg and ffprobe from wherever they are installed (Homebrew on Intel is not /opt/homebrew).
+FFMPEG="$(command -v ffmpeg)" && FFPROBE="$(command -v ffprobe)" || { echo "ffmpeg and ffprobe are needed: brew install ffmpeg"; exit 1; }
+export FFMPEG FFPROBE
+
 if [ "${SKIP_FIXTURE:-0}" != "1" ]; then
     "$HERE/make_fixture.sh" || { echo "fixture build failed"; exit 1; }
 fi
+[ -f "$OUT/expected.env" ] || { echo "No fixtures at $OUT yet. Run once without SKIP_FIXTURE=1 to build them."; exit 1; }
 source "$OUT/expected.env"
 
 # FINISH_BIN=<path> checks another build of the finisher instead, such as the C++ one in windows/.
@@ -18,7 +23,7 @@ if [ -n "${FINISH_BIN:-}" ]; then
     BIN="$FINISH_BIN"
 else
     (cd "$ROOT" && swift build --product vidlark-finish 2>&1 | tail -1) || { echo "build failed"; exit 1; }
-    BIN="$ROOT/.build/debug/vidlark-finish"
+    BIN="$(cd "$ROOT" && swift build --show-bin-path)/vidlark-finish"
 fi
 
 PASS=0
@@ -45,7 +50,7 @@ chapters_are() { # folder, expected lines joined with |
     local got; got="$(tr '\n' '|' < "$1/chapters.txt")"
     [ "$got" = "$2" ] || { echo "        chapters.txt: $got"; return 1; }
 }
-no_em_dash() { ! grep -rl $'\xe2\x80\x94' "$@" >/dev/null 2>&1; }
+no_em_dash() { grep -rl $'\xe2\x80\x94' "$@" >/dev/null 2>&1; [ $? = 1 ]; }
 steps_ok() { # name, total
     local expected=""
     for i in $(seq 1 "$2"); do expected+="$i/$2 "; done
@@ -58,7 +63,7 @@ run main
 check "exit 0 and DONE line" done_ok main
 check "seven STEP lines" steps_ok main 7
 check "offset within 10 ms of $EXPECTED_OFFSET_MAIN" offset_near "$OUT/main" "$EXPECTED_OFFSET_MAIN"
-check "mic.wav is 48 kHz mono 16-bit" bash -c "[ \"\$(/opt/homebrew/bin/ffprobe -v error -show_entries stream=sample_rate,channels,codec_name -of csv=p=0 '$OUT/main/mic.wav')\" = 'pcm_s16le,48000,1' ]"
+check "mic.wav is 48 kHz mono 16-bit" bash -c "[ \"\$('$FFPROBE' -v error -show_entries stream=sample_rate,channels,codec_name -of csv=p=0 '$OUT/main/mic.wav')\" = 'pcm_s16le,48000,1' ]"
 check "words.json close to the spoken text" py '
 import json,sys,re,difflib
 w=[x["word"] for x in json.load(open(sys.argv[1]))]
@@ -89,7 +94,7 @@ check "report says transcript skipped" grep -q "^Skipped" "$OUT/notranscribe/rep
 # extra camera: camera-2.mov starts 0.75 s after camera.mov and carries the same sound
 rm -rf "$OUT/extracam" && mkdir -p "$OUT/extracam"
 cp "$OUT/notranscribe/camera.mov" "$OUT/notranscribe/screen.mov" "$OUT/notranscribe/events.jsonl" "$OUT/extracam/"
-/opt/homebrew/bin/ffmpeg -v error -ss 0.75 -i "$OUT/notranscribe/camera.mov" -map 0 -c:v copy -c:a aac -b:a 128k "$OUT/extracam/camera-2.mov"
+"$FFMPEG" -v error -ss 0.75 -i "$OUT/notranscribe/camera.mov" -map 0 -c:v copy -c:a aac -b:a 128k "$OUT/extracam/camera-2.mov"
 run extracam --no-transcribe
 check "exit 0 and DONE line" done_ok extracam
 check "camera-2.mov offset within 20 ms of +0.75" py 'import json,sys; d=json.load(open(sys.argv[1]+"/sync.json")); c=d["cameras"][0]
@@ -102,7 +107,7 @@ check "sync.json has no cameras list without extra cameras" py 'import json,sys;
 looks_like_in() { # folder, video time, source file, source time, wanted: same or different
     local dir="$OUT/$1"; shift
     local score
-    score=$(/opt/homebrew/bin/ffmpeg -v info -ss "$1" -i "$dir/video.mp4" -ss "$3" -i "$dir/$2" \
+    score=$("$FFMPEG" -v info -ss "$1" -i "$dir/video.mp4" -ss "$3" -i "$dir/$2" \
         -filter_complex "[0:v]scale=640:360,format=yuv420p[a];[1:v]scale=640:360,format=yuv420p[b];[a][b]ssim" -frames:v 1 -f null - 2>&1 \
         | sed -n 's/.*All:\([0-9.]*\).*/\1/p' | tail -1)
     echo "        video at $1 s against $2 at $3 s: SSIM $score"
@@ -110,10 +115,41 @@ looks_like_in() { # folder, video time, source file, source time, wanted: same o
     else python3 -c "import sys; sys.exit(0 if float('$score') < 0.6 else 1)"; fi
 }
 
+# screen shared in the first 3 seconds: screen.mov starts 3.4 s in, a little after the share was
+# noted, which is outside what a whole-take match can find
+rm -rf "$OUT/sharedearly" && mkdir -p "$OUT/sharedearly"
+cp "$OUT/notranscribe/camera.mov" "$OUT/sharedearly/"
+"$FFMPEG" -v error -ss 3.4 -i "$OUT/notranscribe/screen.mov" -map 0 -c:v libx264 -preset ultrafast -c:a aac -b:a 128k "$OUT/sharedearly/screen.mov"
+python3 - "$OUT/notranscribe/events.jsonl" "$OUT/sharedearly/events.jsonl" <<'PY'
+import json, sys
+out = []
+for line in open(sys.argv[1]):
+    e = json.loads(line)
+    if e["type"] == "start": e["screen"] = ""
+    out.append(json.dumps(e))
+out.insert(1, json.dumps({"type": "screen-start", "t": 2.95, "screen": "screen.mov"}))
+open(sys.argv[2], "w").write("\n".join(out) + "\n")
+PY
+run sharedearly --no-transcribe --no-video
+check "exit 0 and DONE line" done_ok sharedearly
+check "screen offset within 20 ms of 3.4 s plus the fixture's own offset" py 'import json,sys; d=json.load(open(sys.argv[1]+"/sync.json")); want=3.4+float(sys.argv[2])
+print("        measured %+.4f s, expected %+.4f s, confidence %.3f, method %s" % (d["screenOffsetSec"], want, d["confidence"], d["method"]))
+sys.exit(0 if d["method"]=="audio" and abs(d["screenOffsetSec"]-want) <= 0.020 else 1)' "$OUT/sharedearly" "$EXPECTED_OFFSET_MAIN"
+
+# an extra mic that heard something else, with no start time noted: it must not be lined up by a guess
+rm -rf "$OUT/strangemic" && mkdir -p "$OUT/strangemic"
+cp "$OUT/notranscribe/camera.mov" "$OUT/notranscribe/screen.mov" "$OUT/notranscribe/events.jsonl" "$OUT/strangemic/"
+"$FFMPEG" -v error -f lavfi -i "anoisesrc=d=45:c=pink:a=0.3:seed=7,tremolo=f=3:d=0.9" -c:a aac -b:a 96k "$OUT/strangemic/mic-2.m4a"
+run strangemic --no-transcribe --no-video
+check "exit 0 and DONE line" done_ok strangemic
+check "the mic that does not match is not lined up" py 'import json,sys; m=json.load(open(sys.argv[1]+"/sync.json"))["mics"][0]
+print("        %s: method %s, confidence %.3f" % (m["file"], m["method"], m["confidence"])); sys.exit(0 if m["method"]=="none" else 1)' "$OUT/strangemic"
+check "report says it is not lined up" grep -q "mic-2.m4a: not lined up, because its sound did not match" "$OUT/strangemic/report.md"
+
 # camera first, screen shared 20 s in: screen.mov holds the same sound from 20 s on
 rm -rf "$OUT/shared" && mkdir -p "$OUT/shared"
 cp "$OUT/notranscribe/camera.mov" "$OUT/shared/"
-/opt/homebrew/bin/ffmpeg -v error -ss 20 -i "$OUT/notranscribe/screen.mov" -map 0 -c:v libx264 -preset ultrafast -c:a aac -b:a 128k "$OUT/shared/screen.mov"
+"$FFMPEG" -v error -ss 20 -i "$OUT/notranscribe/screen.mov" -map 0 -c:v libx264 -preset ultrafast -c:a aac -b:a 128k "$OUT/shared/screen.mov"
 python3 - "$OUT/notranscribe/events.jsonl" "$OUT/shared/events.jsonl" <<'PY'
 import json, sys
 out = []
@@ -158,8 +194,8 @@ cp "$OUT/notranscribe/camera.mov" "$OUT/notranscribe/screen.mov" "$OUT/switches/
 run switches --no-transcribe
 check "exit 0 and DONE line" done_ok switches
 looks_like() { looks_like_in switches "$@"; }
-check "video.mp4 runs as long as the camera" py 'import subprocess,sys
-d=float(subprocess.check_output(["/opt/homebrew/bin/ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",sys.argv[1]]).decode())
+check "video.mp4 runs as long as the camera" py 'import os,subprocess,sys
+d=float(subprocess.check_output([os.environ["FFPROBE"],"-v","error","-show_entries","format=duration","-of","csv=p=0",sys.argv[1]]).decode())
 print("        video.mp4 is %.2f s" % d); sys.exit(0 if abs(d-45) < 0.2 else 1)' "$OUT/switches/video.mp4"
 # Me fills the real screen with the camera, so screen.mov holds it: the video is screen.mov throughout.
 check "at 5 s the video is screen.mov" looks_like 5 screen.mov 5 same
@@ -186,7 +222,9 @@ check "report says chapters skipped" grep -q "^Skipped (the take was recorded wi
 
 # crash: fragmented videos cut off mid-fragment, events.jsonl with no stop line, a cut-off
 # last line and a 4 s section to merge
+TRUNCATED_BEFORE="$(md5 -q "$OUT/truncated/camera.mov")"
 run truncated --no-transcribe
+check "the cut-short camera.mov is left byte for byte" [ "$(md5 -q "$OUT/truncated/camera.mov")" = "$TRUNCATED_BEFORE" ]
 check "exit 0 and DONE line" done_ok truncated
 check "offset within 10 ms of $EXPECTED_OFFSET_MAIN" offset_near "$OUT/truncated" "$EXPECTED_OFFSET_MAIN"
 check "report shows the shortened camera length" grep -q "Camera (camera.mov): 00:4[0-4]" "$OUT/truncated/report.md"
@@ -213,7 +251,7 @@ if [ -z "${FINISH_BIN:-}" ]; then
 rm -rf "$OUT/padded"; mkdir -p "$OUT/padded"
 "$PY" "$HERE/pad_movie.py" "$OUT/main/camera.mov" "$OUT/padded/camera.mov"
 cp "$OUT/main/screen.mov" "$OUT/main/events.jsonl" "$OUT/main/script.md" "$OUT/padded/"
-packets() { /opt/homebrew/bin/ffmpeg -v error -i "$1" -map 0 -c copy -f framemd5 - | grep -v '^#' | md5; }
+packets() { "$FFMPEG" -v error -i "$1" -map 0 -c copy -f framemd5 - | grep -v '^#' | md5; }
 BEFORE_PACKETS="$(packets "$OUT/main/camera.mov")"
 run padded --no-transcribe
 check "exit 0 and DONE line" done_ok padded

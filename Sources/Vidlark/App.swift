@@ -13,6 +13,9 @@ struct VidlarkApp: App {
             AppIcon.writePNG(to: URL(fileURLWithPath: args[i + 1]))
             exit(0)
         }
+        if let i = args.firstIndex(of: "--phone-test"), i + 1 < args.count {
+            PhoneLinkTest.run(seconds: Double(args[i + 1]) ?? 10)
+        }
         // `Vidlark --test-follow <audio or .txt> <script.md>` prints where the prompter would move.
         if let i = args.firstIndex(of: "--test-follow"), i + 2 < args.count {
             FollowTest.run(source: args[i + 1], script: args[i + 2])

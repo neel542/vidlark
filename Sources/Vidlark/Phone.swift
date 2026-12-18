@@ -161,7 +161,8 @@ final class PhoneLink: @unchecked Sendable {
 
     // MARK: Server
 
-    func start() {
+    /// `localOnly` serves this Mac alone, for `--phone-test`.
+    func start(localOnly: Bool = false) {
         guard lock.withLock({ listener == nil }) else { return }
         do {
             let identity = try Self.identity()
@@ -171,16 +172,22 @@ final class PhoneLink: @unchecked Sendable {
             sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
             let parameters = NWParameters(tls: tls)
             parameters.allowLocalEndpointReuse = true
+            if localOnly { parameters.requiredInterfaceType = .loopback }
             let l = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: Self.port)!)
             l.newConnectionHandler = { [weak self] connection in self?.serve(connection) }
-            l.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
-                if case .failed(let error) = state {
-                    self.lock.withLock { self.listener = nil; self.failure = "The phone link stopped: \(error.localizedDescription)" }
+            l.stateUpdateHandler = { [weak self, weak l] state in
+                guard let self, case .failed(let error) = state else { return }
+                l?.cancel()
+                self.lock.withLock {
+                    guard self.listener === l else { return }
+                    self.listener = nil
+                    self.failure = "The phone link stopped: \(error.localizedDescription)"
                 }
             }
-            l.start(queue: queue)
+            // Noted before it starts: a failure that comes at once (the port is taken) must not be
+            // written over as running.
             lock.withLock { listener = l; failure = nil }
+            l.start(queue: queue)
         } catch {
             lock.withLock { failure = "The phone link could not start: \(error.localizedDescription)" }
         }
@@ -205,12 +212,22 @@ final class PhoneLink: @unchecked Sendable {
             while let request = Self.request(from: &buffer) {
                 self.answer(connection, request)
             }
-            if done || error != nil || buffer.count > 16 << 20 {
+            if done || error != nil || buffer.count > 16 << 20 || self.stranger(buffer) {
                 connection.cancel()
             } else {
                 self.receive(connection, buffer)
             }
         }
+    }
+
+    /// True when what is waiting is not a request under the secret: known from its first line, so
+    /// nothing on the network without the code can make the Mac hold megabytes for it.
+    private func stranger(_ buffer: Data) -> Bool {
+        guard !buffer.isEmpty else { return false }
+        guard let end = buffer.prefix(4096).range(of: Data("\r\n".utf8)) else { return buffer.count > 4096 }
+        let words = String(decoding: buffer[buffer.startIndex..<end.lowerBound], as: UTF8.self).split(separator: " ")
+        guard words.count >= 2, let first = words[1].split(separator: "?").first?.split(separator: "/").first else { return true }
+        return !Self.same(String(first), lock.withLock { secret })
     }
 
     private struct Request {
@@ -300,18 +317,21 @@ final class PhoneLink: @unchecked Sendable {
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Vidlark/iPhone link", isDirectory: true)
         let p12 = folder.appendingPathComponent("identity.p12")
-        if !FileManager.default.fileExists(atPath: p12.path) {
-            try make(p12, in: folder)
-        }
-        let data = try Data(contentsOf: p12)
+        // One that will not read (cut short, or from another macOS) is made again, rather than
+        // keeping the phone link down until someone deletes the file by hand.
+        if let identity = read(p12) { return identity }
+        try make(p12, in: folder)
+        guard let identity = read(p12) else { throw RecorderError("The certificate could not be read.") }
+        return identity
+    }
+
+    private static func read(_ p12: URL) -> SecIdentity? {
+        guard let data = try? Data(contentsOf: p12) else { return nil }
         var items: CFArray?
         let options: [CFString: Any] = [kSecImportExportPassphrase: "vidlark", kSecImportToMemoryOnly: true]
-        let status = SecPKCS12Import(data as CFData, options as CFDictionary, &items)
-        guard status == errSecSuccess, let first = (items as? [[CFString: Any]])?.first,
-              let identity = first[kSecImportItemIdentity] else {
-            throw RecorderError("The certificate could not be read (\(status)).")
-        }
-        return identity as! SecIdentity
+        guard SecPKCS12Import(data as CFData, options as CFDictionary, &items) == errSecSuccess,
+              let identity = (items as? [[CFString: Any]])?.first?[kSecImportItemIdentity] else { return nil }
+        return (identity as! SecIdentity)
     }
 
     private static func make(_ p12: URL, in folder: URL) throws {
@@ -525,12 +545,15 @@ final class PhoneCamera: @unchecked Sendable {
     fileprivate func take(_ body: Data, from sender: String, headers: [String: String] = [:]) -> String {
         // The newest page wins: another phone scanning the same code, or the same one reloaded,
         // takes over when it says hello (an empty batch), and the one before it is told to stop.
-        let adopted = sender != session && body.isEmpty && !sender.isEmpty
+        // Until a page has this phone (Vidlark was just reopened), the first one heard has it, whatever
+        // it sends: its next whole picture brings the format again.
+        let adopted = !sender.isEmpty && sender != session && (body.isEmpty || session.isEmpty)
         if adopted {
             session = sender
             format = nil
             formatBytes = Data()
             soundAnchor = nil
+            lock.withLock { keyWanted = true }
         }
         if sender == session {
             // Pages from before these headers say nothing: they are cameras that always send.
@@ -688,7 +711,7 @@ final class PhoneCamera: @unchecked Sendable {
     }
 
     private func picture(_ data: Data, key: Bool, at seconds: Double) {
-        guard let format else { return }
+        guard let format, !data.isEmpty else { return }
         let now = CACurrentMediaTime()
         lastPicture = now
         arrivals.append(now)
@@ -734,5 +757,21 @@ final class PhoneCamera: @unchecked Sendable {
                                                      sampleTiming: &timing, sampleBufferOut: &frame)
             if let frame { decoded(frame) }
         }
+    }
+}
+
+// MARK: - Test
+
+/// `Vidlark --phone-test <seconds>` runs the phone link alone, for this Mac only, and prints phone
+/// 1's link: the link can then be checked with curl, with no camera, mic or permission involved.
+enum PhoneLinkTest {
+    static func run(seconds: Double) -> Never {
+        PhoneLink.shared.start(localOnly: true)
+        Thread.sleep(forTimeInterval: 0.5)   // a port that is taken says so a moment after the start
+        let state = PhoneLink.shared.state(1)
+        print(state.serving ? PhoneLink.shared.link(1) ?? "no address" : "FAIL \(state.failure ?? "not serving")")
+        fflush(stdout)
+        Thread.sleep(forTimeInterval: seconds)
+        exit(0)
     }
 }

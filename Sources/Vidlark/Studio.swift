@@ -447,7 +447,7 @@ final class Studio: ObservableObject {
         case .idle, .done, .failed: ready = remote.buttons[.startStop] != nil
         default: break
         }
-        remote.setActive(isRolling || ready)
+        remote.setActive(isRolling || ready, startOnly: !isRolling)
     }
 
     private func remotePressed(_ action: RemoteAction) {
@@ -1061,6 +1061,9 @@ final class Studio: ObservableObject {
         camera.prepareForTake()
         extras.forEach { $0.prepareForTake() }
 
+        // The take before this one may still be counting its 15 seconds below. Left alone it wakes
+        // during this take's start and ends it as if its own camera had never started.
+        startTask?.cancel()
         startTask = Task {
             // 3, 2, 1 before anything records, so the take begins clean, on the first word.
             for n in [3, 2, 1] {
@@ -1118,7 +1121,7 @@ final class Studio: ObservableObject {
                     recorder.startRecording(to: folder.appendingPathComponent("mic-\(i + 2).m4a"))
                 }
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
-                if phase == .starting { cameraEndedEarly(nil) }
+                if !Task.isCancelled, phase == .starting { cameraEndedEarly(nil) }
             } catch {
                 await screen.stop()
                 phase = .failed(plain(error))
@@ -1713,6 +1716,7 @@ final class Studio: ObservableObject {
     private func screenFailed(_ error: Error) {
         guard phase == .recording else { return }
         log?.write(["type": "screen-error", "message": error.localizedDescription])
+        shareProblem = "The screen recording stopped (\(plain(error))). The camera and mic are still recording, and what the screen recorded so far is kept."
     }
 
     // MARK: Finishing
@@ -1742,6 +1746,11 @@ final class Studio: ObservableObject {
         }
         process.terminationHandler = { [weak self] p in
             out.fileHandleForReading.readabilityHandler = nil
+            // Its last lines, the FAIL one among them, may still sit in the pipe. Read without
+            // waiting, so a helper of its that outlives it and holds the pipe cannot hang this.
+            let handle = out.fileHandleForReading
+            _ = fcntl(handle.fileDescriptor, F_SETFL, O_NONBLOCK)
+            while let data = try? handle.read(upToCount: 65536), !data.isEmpty { _ = reader.take(data) }
             let status = p.terminationStatus
             Task { @MainActor in
                 guard let self else { return }

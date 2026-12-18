@@ -175,7 +175,7 @@ do {
     // 2. Sync
     step("Lining up the camera and the screen")
     var sync = SyncResult(offset: 0, method: "none", confidence: 0, note: screenProblem)
-    if let screen16k, let shared = events?.screenShared, shared > 3 {
+    if let screen16k, let shared = events?.screenShared, shared > 0 {
         // Shared in the middle of the take: match the screen against the camera's sound from just
         // before the share, then count back to the start of camera.mov.
         let from = max(0, shared - 2.5)
@@ -237,9 +237,15 @@ do {
             let wav = work.appendingPathComponent("mic\(n)-16k.wav")
             do {
                 try extractAudio(ffmpeg: ffmpeg, input: path, outputs: [(wav.path, 16000)], maxSeconds: 130)
-                if let found = try? measureSync(cameraWav: camera16k, screenWav: wav), found.method == "audio",
-                   found.confidence >= 0.6 || byClock == nil {
-                    entry.sync = found
+                // A weak match is no match: with no clock to fall back on, the mic is left out
+                // rather than laid under the video at a guess.
+                if let found = try? measureSync(cameraWav: camera16k, screenWav: wav), found.method == "audio" {
+                    if found.confidence >= 0.6 {
+                        entry.sync = found
+                    } else if byClock == nil {
+                        entry.sync = SyncResult(offset: 0, method: "none", confidence: found.confidence,
+                                                note: "its sound did not match the main mic's closely enough")
+                    }
                 }
             } catch {}
         }
