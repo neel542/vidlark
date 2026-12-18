@@ -24,6 +24,9 @@ jobs:
       - name: Unit tests
         run: build\Release\vidlark-tests.exe
 
+      - name: Panel and box test (the screens' scripts, with the app's messages played to them)
+        run: node windows\tests\ui_check.js windows\app\ui
+
       # The tools the download ships, checked against fixed fingerprints. Every test below uses them.
       - name: Fetch ffmpeg and whisper
         shell: pwsh

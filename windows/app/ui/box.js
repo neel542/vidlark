@@ -5,6 +5,7 @@ const bridge = window.chrome && window.chrome.webview;
 const $ = (id) => document.getElementById(id);
 const send = (message) => bridge && bridge.postMessage(message);
 let take = {};
+let micOk = true;
 
 const segments = Array.from({ length: 12 }, (_, i) => {
   const segment = document.createElement("i");
@@ -50,9 +51,18 @@ const handlers = {
     const level = typeof m.level === "number" ? m.level : -160;
     const lit = Math.round(Math.max(0, Math.min(1, (level + 60) / 60)) * segments.length);
     segments.forEach((segment, i) => segment.classList.toggle("on", i < lit));
+    // Said once, when it happens, so a later note is not written over on every tick.
+    if (typeof m.micOk === "boolean" && m.micOk !== micOk) {
+      micOk = m.micOk;
+      if (!micOk) $("note").textContent = "The microphone stopped. Click Vidlark.";
+    }
   },
   "share-failed"(m) {
     $("note").textContent = m.message;
+  },
+  // Something went wrong during the take, which is still recording. The panel has the whole message.
+  "take-problem"() {
+    $("note").textContent = "A problem with this take. Click Vidlark.";
   },
 };
 

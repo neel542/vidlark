@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -21,6 +22,17 @@ fs::path uniqueFolder(const fs::path& path);
 // `<root>/<date> <title>/recording-N/`. `videoFolder` is the video's folder from an earlier take,
 // if it still exists; it is set to the folder used. With no title: "Quick recording HH.mm".
 fs::path newRecordingFolder(const fs::path& root, std::optional<fs::path>& videoFolder, const std::optional<std::string>& title);
+
+// The video folders used since the app opened, by title.
+using VideoFolders = std::map<std::string, fs::path>;
+// The same, for an app that only knows the title typed for each take: a take with a title used before
+// goes into that video's folder as the next recording-N, while the folder still exists. A new title
+// starts a new video folder, and so does every take with no title.
+fs::path newRecordingFolder(const fs::path& root, VideoFolders& videos, const std::optional<std::string>& title);
+
+// `folder` with links and ".." worked out, when it is a folder that exists at or under `root`; nothing
+// otherwise. For opening a take's folder: only what is in the recordings folder is ever opened.
+std::optional<fs::path> folderInside(const fs::path& root, const fs::path& folder);
 
 // The local date as 2026-10-08, and the time now as an ISO 8601 string in UTC, as the Mac writes `wall`.
 std::string today();

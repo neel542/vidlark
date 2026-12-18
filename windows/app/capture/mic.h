@@ -27,10 +27,10 @@ public:
     Mic(const Mic&) = delete;
     Mic& operator=(const Mic&) = delete;
 
-    UINT32 channels() const { return channels_; }
-    // Loudness of the last 50 ms: RMS and peak in dB, -160 for silence.
+    // Loudness of the last 50 ms: RMS and peak in dB, -160 for silence, and when no sound is coming.
     float levelDb() const { return level_; }
     float peakDb() const { return peak_; }
+    // False once the microphone is gone (unplugged, or disabled in Windows' sound settings).
     bool running() const { return running_; }
     void stop();
 

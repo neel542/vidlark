@@ -25,6 +25,10 @@ struct FinishError : std::runtime_error {
 
 std::string utf8(const fs::path& path);
 fs::path pathFromUtf8(const std::string& text);
+#ifdef _WIN32
+// The folder this exe is in: the finisher's tools are there, and the app's screens and vidlark-finish.exe.
+fs::path exeDir();
+#endif
 
 // The app starts this tool without a shell PATH. On a Mac, look in the usual Homebrew places first.
 // On Windows, look next to the exe and in its tools folder, where the download puts ffmpeg and whisper.

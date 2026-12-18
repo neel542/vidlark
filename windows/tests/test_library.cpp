@@ -3,6 +3,7 @@
 #include "events.h"
 #include "library.h"
 
+#include <fstream>
 #include <random>
 #include <thread>
 
@@ -41,6 +42,60 @@ TEST("newRecordingFolder makes <date> <title>/recording-N and counts on") {
     fs::path fourth = vl::newRecordingFolder(root, quick, std::nullopt);
     CHECK(vl::utf8(fourth.parent_path().filename()).find("Quick recording ") != std::string::npos);
     fs::remove_all(root);
+}
+
+TEST("takes with the same title share a video folder, as recording-1, recording-2 and on") {
+    fs::path root = tempDir("vidlark-takes");
+    vl::VideoFolders videos;
+    fs::path first = vl::newRecordingFolder(root, videos, std::string("Fix a listing"));
+    fs::path second = vl::newRecordingFolder(root, videos, std::string("Fix a listing"));
+    CHECK(vl::utf8(first.filename()) == "recording-1");
+    CHECK(vl::utf8(second.filename()) == "recording-2");
+    CHECK(second.parent_path() == first.parent_path());
+    // Another title is another video, and coming back to the first title goes back to its folder.
+    fs::path other = vl::newRecordingFolder(root, videos, std::string("Brand Registry"));
+    CHECK(vl::utf8(other.filename()) == "recording-1");
+    CHECK(other.parent_path() != first.parent_path());
+    fs::path third = vl::newRecordingFolder(root, videos, std::string("Fix a listing"));
+    CHECK(vl::utf8(third.filename()) == "recording-3");
+    CHECK(third.parent_path() == first.parent_path());
+    // With no title, every take is a video of its own.
+    fs::path quick = vl::newRecordingFolder(root, videos, std::nullopt);
+    fs::path quickAgain = vl::newRecordingFolder(root, videos, std::nullopt);
+    CHECK(vl::utf8(quick.filename()) == "recording-1");
+    CHECK(vl::utf8(quickAgain.filename()) == "recording-1");
+    CHECK(quick.parent_path() != quickAgain.parent_path());
+    // A video folder deleted between takes is made again.
+    fs::remove_all(first.parent_path());
+    fs::path fresh = vl::newRecordingFolder(root, videos, std::string("Fix a listing"));
+    CHECK(vl::utf8(fresh.filename()) == "recording-1");
+    CHECK(fs::is_directory(fresh));
+    fs::remove_all(root);
+}
+
+TEST("folderInside passes only folders at or under the root") {
+    fs::path base = tempDir("vidlark-inside");
+    fs::path root = base / "Vidlark Recordings";
+    fs::path take = root / "2026-12-18 Fix a listing" / "recording-1";
+    fs::path beside = base / "Vidlark Recordings 2";  // begins with the same letters, but is not inside
+    fs::create_directories(take);
+    fs::create_directories(beside);
+    { std::ofstream(take / "camera.mov") << "x"; }
+    CHECK(vl::folderInside(root, take).has_value());
+    CHECK(vl::folderInside(root, root).has_value());
+    CHECK(vl::folderInside(root, take / ".." / "recording-1").has_value());  // ".." that stays inside
+    CHECK(!vl::folderInside(root, beside));
+    CHECK(!vl::folderInside(root, base));
+    CHECK(!vl::folderInside(root, take / ".." / ".." / ".." / "Vidlark Recordings 2"));  // ".." that leaves
+    CHECK(!vl::folderInside(root, take / "camera.mov"));  // a file, not a folder
+    CHECK(!vl::folderInside(root, root / "missing"));
+    CHECK(!vl::folderInside(root, fs::path()));
+    CHECK(!vl::folderInside(base / "missing", take));
+    // A link inside the root that leads out of it (where this computer lets a test make one).
+    std::error_code noLink;
+    fs::create_directory_symlink(beside, root / "link", noLink);
+    if (!noLink) CHECK(!vl::folderInside(root, root / "link"));
+    fs::remove_all(base);
 }
 
 TEST("EventLog writes lines readEvents reads back") {

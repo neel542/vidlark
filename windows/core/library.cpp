@@ -102,6 +102,30 @@ fs::path newRecordingFolder(const fs::path& root, std::optional<fs::path>& video
     return take;
 }
 
+fs::path newRecordingFolder(const fs::path& root, VideoFolders& videos, const std::optional<std::string>& title) {
+    std::optional<fs::path> videoFolder;
+    if (title) {
+        if (auto used = videos.find(*title); used != videos.end()) videoFolder = used->second;
+    }
+    fs::path take = newRecordingFolder(root, videoFolder, title);
+    if (title && videoFolder) videos[*title] = *videoFolder;
+    return take;
+}
+
+std::optional<fs::path> folderInside(const fs::path& root, const fs::path& folder) {
+    std::error_code ec;
+    const fs::path base = fs::canonical(root, ec);
+    if (ec) return std::nullopt;
+    const fs::path asked = fs::canonical(folder, ec);
+    if (ec || !fs::is_directory(asked, ec)) return std::nullopt;
+    // Every part of the root's path has to lead the asked one's: "Recordings 2" is not inside "Recordings".
+    auto askedPart = asked.begin();
+    for (auto basePart = base.begin(); basePart != base.end(); ++basePart, ++askedPart) {
+        if (askedPart == asked.end() || *askedPart != *basePart) return std::nullopt;
+    }
+    return asked;
+}
+
 EventLog::EventLog(const fs::path& path, Clock::time_point t0) : t0_(t0) {
 #ifdef _WIN32
     file_ = _wfopen(path.c_str(), L"wb");

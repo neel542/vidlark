@@ -1,0 +1,131 @@
+// Checks the panel's and the recording box's scripts on any computer with Node, with no window and no
+// camera or mic: the real app.js and box.js run against a small stand-in for the page, the messages the
+// C++ side sends are played to them, and what they show and send back is checked.
+//
+// usage: node ui_check.js <path to windows/app/ui>
+const fs = require("fs"), vm = require("vm"), path = require("path");
+const ui = process.argv[2];
+if (!ui) { console.error("usage: node ui_check.js <path to windows/app/ui>"); process.exit(2); }
+let failed = 0;
+const check = (ok, what) => { console.log(`  ${ok ? "ok  " : "FAIL"}  ${what}`); if (!ok) failed++; };
+
+function page(htmlFile) {
+  const html = fs.readFileSync(path.join(ui, htmlFile), "utf8");
+  const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
+  const made = new Map();
+  function el(id) {
+    const classes = new Set();
+    const e = { id, hidden: false, disabled: false, value: "", textContent: "", className: "", checked: false, children: [], listeners: {}, attrs: {}, _html: "",
+      classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)), contains: (c) => classes.has(c) },
+      append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = c; },
+      addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      // Adds in front and keeps what is there, with its listeners, as a browser does.
+      insertAdjacentHTML(where, html) { if (where !== "afterbegin") throw new Error(where); this._html = html + this._html; },
+      click() { (this.listeners.click || []).forEach((f) => f({})); } };
+    Object.defineProperty(e, "innerHTML", { get() { return this._html; }, set(v) { this._html = v; for (const k of [...made.keys()]) if (!ids.has(k)) made.delete(k); } });
+    return e;
+  }
+  const document = {
+    visibilityState: "visible",
+    getElementById(id) {
+      // An element exists when the page has it, or when something wrote it into another element.
+      const written = [...made.values()].some((e) => e._html.includes(`id="${id}"`));
+      if (!ids.has(id) && !written) return null;
+      if (!made.has(id)) made.set(id, el(id));
+      return made.get(id);
+    },
+    createElement: () => el(null), createTextNode: (t) => ({ textContent: t }),
+    querySelectorAll: () => [], addEventListener() {},
+  };
+  const sent = [];
+  let onMessage = null;
+  const windowListeners = {};
+  const window = { chrome: { webview: { postMessage: (m) => sent.push(m), addEventListener: (t, f) => { onMessage = f; } } },
+    addEventListener: (t, f) => { windowListeners[t] = f; } };
+  const sandbox = { window, document, localStorage: { getItem: () => null, setItem() {} }, setInterval: () => 0, clearInterval() {},
+    AudioContext: function () { throw new Error("no sound in the test"); }, console };
+  return { sandbox, sent, $: (id) => document.getElementById(id), say: (m) => onMessage({ data: m }), focus: () => windowListeners.focus(),
+    load(js) { vm.runInNewContext(fs.readFileSync(path.join(ui, js), "utf8"), sandbox, { filename: js }); } };
+}
+
+console.log("The panel (app.js)");
+const p = page("index.html");
+p.load("app.js");
+const status = () => p.$("status").innerHTML;
+p.say({ type: "devices", cameras: [{ id: "c1", name: "Cam" }], microphones: [{ id: "m1", name: "Mic" }, { id: "m2", name: "Other mic" }], screens: [{ id: 1, name: "Screen 1", primary: true }] });
+p.say({ type: "opened", camera: "Cam", microphone: "Mic", size: "1280 x 720", problems: [] });
+check(p.$("record").disabled === false, "Record can be pressed once a camera and a mic are open");
+p.say({ type: "tick", level: -20, cameraOk: true, micOk: true });
+check(p.$("record").disabled === false && status() === "", "a tick with a working mic changes nothing");
+p.say({ type: "tick", level: -160, cameraOk: true, micOk: false });
+check(p.$("record").disabled === true, "the mic stopping while idle turns Record off");
+check(p.$("mic-lamp").className === "lamp fail", "and turns the mic's lamp red");
+check(status().includes("The microphone stopped"), "and says so");
+p.sent.length = 0;
+p.focus();
+check(p.sent.some((m) => m.type === "open"), "coming back to the window tries the mic again");
+p.say({ type: "opened", camera: "Cam", microphone: "Mic", size: "1280 x 720", problems: [] });
+check(p.$("record").disabled === false && p.$("mic-lamp").className === "lamp ok" && status() === "", "a mic that opens again turns Record back on and clears the note");
+
+p.say({ type: "tick", level: -160, cameraOk: true, micOk: false });
+p.sent.length = 0;
+p.say({ type: "devices", cameras: [{ id: "c1", name: "Cam" }], microphones: [{ id: "m2", name: "Other mic" }], screens: [{ id: 1, name: "Screen 1", primary: true }] });
+check(p.sent.some((m) => m.type === "open"), "an unplugged mic gone from the list has Vidlark open one that is there");
+p.say({ type: "opened", camera: "Cam", microphone: "Other mic", size: "1280 x 720", problems: [] });
+check(status().includes("The microphone stopped, so Vidlark is using Other mic now."), "and the panel says which mic it is using now");
+check(p.$("record").disabled === false, "and Record is on again");
+p.say({ type: "opened", camera: "Cam", microphone: "Mic", size: "1280 x 720", problems: [] });
+check(status() === "", "a mic she picks herself is not announced as a swap");
+
+p.say({ type: "recording" });
+p.say({ type: "take-problem", message: "Other mic could not be opened, so this take has no file for it." });
+check(status().includes("Other mic could not be opened") && status().includes('class="bad"'), "a mic left out of the take is said, in red");
+check(p.$("record").classList.contains("stop") && p.$("record").disabled === false, "and the take goes on: the button is still Stop");
+p.say({ type: "tick", seconds: 12, level: -160, cameraOk: true, micOk: false });
+check(p.$("mic-lamp").className === "lamp fail" && status().includes("Other mic"), "the mic stopping during a take turns its lamp red and leaves the take's note to the C++ side");
+p.say({ type: "take-problem", message: "The microphone stopped <b>" });
+check(status().includes("The microphone stopped &lt;b&gt;"), "a take's problem is shown as text, not as HTML");
+check(status().includes("Other mic could not be opened"), "an earlier problem of the same take stays on screen with it");
+check(p.$("record").classList.contains("stop") && p.$("record").disabled === false, "Stop still works with the mic gone");
+
+p.say({ type: "stopped" });
+check(status() === "Lining up and finishing the files…" && p.$("record").disabled === true, "after Stop it says the files are being finished");
+p.say({ type: "closing" });
+check(status().startsWith("Vidlark closes by itself when this take is finished. "), "closing the window during finishing says Vidlark will close by itself");
+p.say({ type: "finishing", line: "STEP 2/5 Lining up" });
+check(status() === "Vidlark closes by itself when this take is finished. Finishing: STEP 2/5 Lining up", "and keeps saying so on each step");
+p.say({ type: "finished", ok: true, message: "The take is ready.", folder: "C:\\Recordings\\take" });
+check(!!p.$("show-take") && p.$("record").disabled === true, "when finished the take can be shown, and Record stays off while the mic is gone");
+check(status().includes("The take is ready.") && status().includes("Other mic could not be opened") && status().includes("The microphone stopped &lt;b&gt;"), "what went wrong during the take is said again when it is finished");
+p.sent.length = 0;
+p.$("show-take").click();
+check(p.sent.length === 1 && p.sent[0].type === "show-take" && p.sent[0].folder === "C:\\Recordings\\take", "Show the take asks for that take's folder");
+p.say({ type: "opened", camera: "Cam", microphone: "Mic", size: "1280 x 720", problems: [] });
+check(!!p.$("show-take") && p.$("record").disabled === false, "the mic opening again keeps the finished take's note and turns Record on");
+p.say({ type: "opened", camera: "Cam", microphone: "", size: "", problems: ["The microphone could not open."] });
+check(status().includes("The microphone could not open.") && p.$("record").disabled === true, "a mic that will not open is said, and Record is off");
+check(!!p.$("show-take") && status().includes("The take is ready."), "and the finished take's note and button are still there under it");
+p.say({ type: "opened", camera: "Cam", microphone: "Mic", size: "1280 x 720", problems: [] });
+p.say({ type: "recording" });
+p.say({ type: "stopped" });
+p.say({ type: "finished", ok: true, message: "Every file is ready.", folder: "C:\\Recordings\\take 2" });
+check(!status().includes("Other mic could not be opened") && !status().includes('class="bad"'), "the next take starts with no problems carried over");
+
+console.log("The recording box (box.js)");
+const b = page("box.html");
+b.load("box.js");
+b.say({ type: "take", recording: true, hasScreen: true, showing: "screen" });
+b.say({ type: "tick", seconds: 5, level: -30, micOk: true });
+check(b.$("note").textContent === "", "a working mic leaves the box's note empty");
+b.say({ type: "take-problem", message: "long text" });
+check(b.$("note").textContent === "A problem with this take. Click Vidlark.", "a take's problem sends her to the Vidlark window");
+b.say({ type: "tick", seconds: 6, level: -160, micOk: false });
+check(b.$("note").textContent === "The microphone stopped. Click Vidlark.", "the mic stopping is said in the box");
+b.say({ type: "share-failed", message: "That window closed." });
+b.say({ type: "tick", seconds: 7, level: -160, micOk: false });
+check(b.$("note").textContent === "That window closed.", "a later note in the box is not written over on the next tick");
+check(b.$("stop").disabled === false, "Stop still works in the box");
+
+console.log(`${failed} failed`);
+process.exit(failed ? 1 : 0);

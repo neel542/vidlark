@@ -1,7 +1,8 @@
-// vidlark-writer-test <out> <seconds> [--crash-after <seconds>] [--audio-only]
+// vidlark-writer-test <out> <seconds> [--crash-after <seconds>] [--audio-only] [--placed]
 // Writes a movie of a moving test picture and a pattern of noise bursts with capture::MovieWriter, the
 // way the app writes camera.mov, so CI can check the files on a Windows machine that has no camera.
 // --crash-after ends the process abruptly part way through, like a crash, to check the take survives.
+// --placed writes sound only, through capture::placeSound and capture::padSound (see writePlaced).
 
 #include "../capture/writer.h"
 
@@ -13,24 +14,62 @@
 #include <string>
 #include <vector>
 
+// --placed: sound only, written through capture::placeSound and capture::padSound the way the app writes
+// a mic's file and the computer's sound, on a made-up clock:
+//   0.5 s  the first sound comes, a burst 0.2 s long (a mic that starts late)
+//   2.0 s  silence is written up to here (as while nothing plays), ahead of the sound that follows
+//   1.5 s  quiet sound timed from here on, so its first half second is already covered by that silence
+//   2.5 s  a second burst, 0.2 s long
+// then silence to the end. writer_check.py finds both bursts in the file: each has to be at its own time.
+void writePlaced(const std::filesystem::path& out, double seconds) {
+    const capture::AudioFormat audio{48000, 1, 192000};
+    capture::MovieWriter writer(out, std::nullopt, audio);
+    constexpr LONGLONG second = 10'000'000;
+    const LONGLONG t0 = 1234 * second;  // any moment on the PC's clock
+    const UINT32 chunk = 480;           // 10 ms of sound
+    std::vector<int16_t> sound(chunk);
+    std::mt19937 noise(11);
+    std::uniform_real_distribution<double> unit(0, 1);
+    long long written = 0;
+    auto packets = [&](long long from, int count, double level) {
+        for (int n = 0; n < count; n++) {
+            for (auto& sample : sound) sample = static_cast<int16_t>((unit(noise) * 2 - 1) * level * 32000);
+            const long long at = from + static_cast<long long>(n) * chunk;
+            capture::placeSound(writer, written, sound.data(), chunk, 1, t0 + at * second / audio.rate, t0, audio.rate);
+        }
+    };
+    packets(audio.rate / 2, 20, 0.6);
+    capture::padSound(writer, written, 2LL * audio.rate, audio.rate);
+    packets(audio.rate * 3LL / 2, 100, 0.02);
+    packets(audio.rate * 5LL / 2, 20, 0.6);
+    capture::padSound(writer, written, static_cast<long long>(seconds * audio.rate), audio.rate);
+    writer.finish();
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: vidlark-writer-test <out> <seconds> [--crash-after <seconds>] [--audio-only]\n");
+        std::fprintf(stderr, "usage: vidlark-writer-test <out> <seconds> [--crash-after <seconds>] [--audio-only] [--placed]\n");
         return 2;
     }
     const std::filesystem::path out = argv[1];
     const double seconds = _wtof(argv[2]);
     double crashAfter = -1;
-    bool audioOnly = false;
+    bool audioOnly = false, placed = false;
     for (int i = 3; i < argc; i++) {
         std::wstring arg = argv[i];
         if (arg == L"--crash-after" && i + 1 < argc) crashAfter = _wtof(argv[++i]);
         if (arg == L"--audio-only") audioOnly = true;
+        if (arg == L"--placed") placed = true;
     }
 
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION);
     try {
+        if (placed) {
+            writePlaced(out, seconds);
+            MFShutdown();
+            return 0;
+        }
         capture::VideoFormat video{1280, 720, 30, 0};
         capture::AudioFormat audio{48000, 1, 192000};
         capture::MovieWriter writer(out, audioOnly ? std::nullopt : std::optional(video), audio);

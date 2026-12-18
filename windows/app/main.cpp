@@ -52,6 +52,8 @@ ComPtr<ICoreWebView2Controller> boxController;
 ComPtr<ICoreWebView2> boxView;
 // The app she was using last, so a click in the box can hand the keyboard straight back to it.
 HWND lastOtherWindow = nullptr;
+// Vidlark was closed while a take was being finished: the window stays until that is done, then closes.
+bool closeWhenFinished = false;
 
 // The panel can only be told things on the window's own thread, so other threads hand messages over.
 void post(nlohmann::json message) {
@@ -64,12 +66,6 @@ void runOnWindowThread(std::function<void()> work) {
     if (!window || !PostMessageW(window, runMessageId, 0, reinterpret_cast<LPARAM>(job))) delete job;
 }
 
-fs::path exeDir() {
-    std::wstring buffer(32768, L'\0');
-    buffer.resize(GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size())));
-    return fs::path(buffer).parent_path();
-}
-
 fs::path localAppData() {
     PWSTR raw = nullptr;
     fs::path path;
@@ -79,6 +75,26 @@ fs::path localAppData() {
 }
 
 void received(const nlohmann::json& message, bool fromBox);
+
+// A message from the panel or the box. It counts only when it comes from one of Vidlark's own pages, and
+// one that is not shaped as expected is dropped, so it cannot end Vidlark in the middle of a take.
+HRESULT webMessage(ICoreWebView2WebMessageReceivedEventArgs* args, bool fromBox) {
+    const std::wstring ours = std::wstring(L"https://") + uiHost + L"/";
+    LPWSTR source = nullptr;
+    const bool fromOurs = SUCCEEDED(args->get_Source(&source)) && source && std::wstring(source).rfind(ours, 0) == 0;
+    CoTaskMemFree(source);
+    if (!fromOurs) return S_OK;
+    LPWSTR json = nullptr;
+    if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json) {
+        auto message = nlohmann::json::parse(app::utf8(json), nullptr, false);
+        CoTaskMemFree(json);
+        try {
+            if (message.is_object()) received(message, fromBox);
+        } catch (const nlohmann::json::exception&) {
+        }
+    }
+    return S_OK;
+}
 
 void send(const nlohmann::json& message) {
     const std::wstring text = app::wide(message.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
@@ -146,7 +162,7 @@ void openBox(const nlohmann::json& work) {
     BOOL dark = TRUE;
     DwmSetWindowAttribute(box, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
     ShowWindow(box, SW_SHOWNOACTIVATE);
-    const fs::path ui = exeDir() / L"ui";
+    const fs::path ui = vl::exeDir() / L"ui";
     environment->CreateCoreWebView2Controller(
         box, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([ui](HRESULT result, ICoreWebView2Controller* created) -> HRESULT {
                  if (FAILED(result) || !created || !box) return S_OK;
@@ -169,13 +185,7 @@ void openBox(const nlohmann::json& work) {
                  EventRegistrationToken token;
                  boxView->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                                                      [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-                                                         LPWSTR json = nullptr;
-                                                         if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json) {
-                                                             auto message = nlohmann::json::parse(app::utf8(json), nullptr, false);
-                                                             CoTaskMemFree(json);
-                                                             if (message.is_object()) received(message, true);
-                                                         }
-                                                         return S_OK;
+                                                         return webMessage(args, true);
                                                      })
                                                      .Get(),
                                                  &token);
@@ -207,8 +217,9 @@ void received(const nlohmann::json& message, bool fromBox) {
     } else if (type == "stop" && session) {
         session->stop();
     } else if (type == "show-take") {
-        const std::wstring folder = app::wide(message.value("folder", ""));
-        if (!folder.empty()) ShellExecuteW(window, L"open", L"explorer.exe", (L"\"" + folder + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+        // Only a folder inside the recordings folder is opened, whatever the message asks for.
+        const auto folder = vl::folderInside(app::recordingsRoot(), fs::path(app::wide(message.value("folder", ""))));
+        if (folder) ShellExecuteW(window, L"open", L"explorer.exe", (L"\"" + folder->wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
     } else if (type == "share-choices") {
         // Drawing every window takes a moment, so it is done away from the window thread.
         std::thread([] {
@@ -242,7 +253,7 @@ void fitWebView() {
 }
 
 void startWebView() {
-    const fs::path ui = exeDir() / L"ui";
+    const fs::path ui = vl::exeDir() / L"ui";
     const fs::path data = localAppData() / L"WebView2";
     HRESULT result = CreateCoreWebView2EnvironmentWithOptions(
         nullptr, data.c_str(), nullptr,
@@ -279,13 +290,7 @@ void startWebView() {
                                     webview->add_WebMessageReceived(
                                         Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                                             [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-                                                LPWSTR json = nullptr;
-                                                if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json) {
-                                                    auto message = nlohmann::json::parse(app::utf8(json), nullptr, false);
-                                                    CoTaskMemFree(json);
-                                                    if (message.is_object()) received(message, false);
-                                                }
-                                                return S_OK;
+                                                return webMessage(args, false);
                                             })
                                             .Get(),
                                         &token);
@@ -327,6 +332,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         const std::wstring wide = app::wide(*text);
         if (webview) webview->PostWebMessageAsJson(wide.c_str());
         if (boxView) boxView->PostWebMessageAsJson(wide.c_str());
+        if (type == "finished" && closeWhenFinished) PostMessageW(hwnd, WM_CLOSE, 0, 0);
         return 0;
     }
     case runMessageId: {
@@ -344,8 +350,18 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         }
         return 0;
     case WM_CLOSE:
-        if (session && session->recording() && !closeDuringTake(hwnd)) return 0;
-        if (session) session->stop();
+        if (session && session->recording()) {
+            if (!closeDuringTake(hwnd)) return 0;
+            session->stop();
+        }
+        // The take is still being lined up and finished: the window stays, saying so, and closes itself
+        // when the files are ready, instead of going at once and leaving Vidlark working where nobody sees it.
+        if (session && session->finishing()) {
+            closeWhenFinished = true;
+            post({{"type", "closing"}});
+            showPanel();
+            return 0;
+        }
         DestroyWindow(hwnd);
         return 0;
     case WM_GETMINMAXINFO: {

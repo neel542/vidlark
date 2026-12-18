@@ -94,6 +94,7 @@ On Windows: `cmake -S windows -B build -A x64 && cmake --build build --config Re
 On a Mac (the finisher and its tests only): `cmake -S windows -B windows/build -G Ninja && cmake --build windows/build`.
 Check the C++ finisher against the Mac's suite: `FINISH_BIN=windows/build/vidlark-finish bash Tests/run_tests.sh`.
 End to end on any computer with ffmpeg: `python3 windows/tests/e2e.py <path to vidlark-finish>`.
+The panel's and the box's scripts on any computer with Node: `node windows/tests/ui_check.js windows/app/ui`.
 
 ## Releasing
 

@@ -61,7 +61,6 @@ public:
     void addMic(const int16_t* samples, UINT32 frames, LONGLONG time);
     // The computer's sound on or off from now on. Off writes silence, so it can come back at any moment.
     void setSound(bool on) { soundOn_ = on; }
-    bool soundOn() const { return soundOn_; }
     // The first thing that went wrong while recording, if anything did.
     std::string problem() const;
     // Pictures written so far, and how many were new from the screen rather than repeats of a still one.

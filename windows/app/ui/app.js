@@ -7,6 +7,10 @@ const send = (message) => bridge && bridge.postMessage(message);
 let devices = { cameras: [], microphones: [] };
 let opened = { camera: "", microphone: "" };
 let cameraAlive = true; // false once an opened camera stops sending pictures
+let micAlive = true; // false once the opened microphone is gone (unplugged, or disabled in Windows)
+let reopening = false; // Vidlark, not the person, asked for the camera and mic to be opened again
+let takeProblems = []; // what went wrong during this take, said again when it is finished
+let closing = false; // Vidlark was closed during a take, and waits for the take to be finished
 let phase = "idle"; // idle, countdown, recording, finishing
 let countdownTimer = null;
 
@@ -180,7 +184,7 @@ function setPhase(next) {
   const button = $("record");
   button.classList.toggle("stop", phase === "recording");
   button.setAttribute("aria-label", phase === "recording" ? "Stop" : phase === "countdown" ? "Call off the take" : "Record");
-  button.disabled = phase === "finishing" || (phase === "idle" && !(opened.camera && opened.microphone && cameraAlive));
+  button.disabled = phase === "finishing" || (phase === "idle" && !(opened.camera && opened.microphone && cameraAlive && micAlive));
   $("timecode").classList.toggle("live", phase === "recording");
   for (const control of [$("camera"), $("mic"), $("video-title")]) control.disabled = phase !== "idle";
   for (const box of document.querySelectorAll("#extras input")) box.disabled = phase !== "idle";
@@ -255,11 +259,15 @@ const handlers = {
     fill($("mic"), m.microphones || [], opened.microphone);
     showShareTarget();
     showExtras();
-    if (!cameraAlive) reopenCamera();
+    reopenLost();
   },
   opened(m) {
+    // The mic stopped and Vidlark opened a different one in its place: that is said, never done quietly.
+    const swapped = reopening && opened.microphone && m.microphone && m.microphone !== opened.microphone;
+    reopening = false;
     opened = m;
     cameraAlive = true;
+    micAlive = true;
     fill($("camera"), devices.cameras || [], m.camera);
     fill($("mic"), devices.microphones || [], m.microphone);
     $("camera-lamp").className = "lamp " + (m.camera ? "ok" : "fail");
@@ -271,7 +279,12 @@ const handlers = {
       $("picture-note").textContent = devices.cameras.length ? "The camera could not open." : "No camera found.";
     }
     showExtras();
-    status(m.problems && m.problems.length ? `<span class="bad">${m.problems.map(escape).join("<br>")}</span>` : "");
+    const notes = (m.problems || []).slice();
+    if (swapped) notes.unshift(`The microphone stopped, so Vidlark is using ${m.microphone} now. Pick another one above if you want.`);
+    const said = notes.length ? `<span class="bad">${notes.map(escape).join("<br>")}</span>` : "";
+    // The last take's note, and its button, stay where they are: anything new is said above them.
+    if (!$("show-take")) status(said);
+    else if (said) $("status").insertAdjacentHTML("afterbegin", said + "<br>");
     setPhase(phase === "idle" ? "idle" : phase);
   },
   preview(m) {
@@ -294,9 +307,19 @@ const handlers = {
       }
       setPhase(phase);
     }
+    if (typeof m.micOk === "boolean" && opened.microphone && m.micOk !== micAlive) {
+      micAlive = m.micOk;
+      $("mic-lamp").className = "lamp " + (micAlive ? "ok" : "fail");
+      // During a take the C++ side says what happened to the take ("take-problem").
+      if (!micAlive && phase === "idle") {
+        status('<span class="bad">The microphone stopped. Check it is plugged in. Vidlark tries it again when it is plugged back in, or when you come back to this window.</span>');
+      }
+      setPhase(phase);
+    }
     if (phase === "recording" && typeof m.seconds === "number") $("timecode").textContent = timecode(m.seconds);
   },
   recording() {
+    takeProblems = [];
     setPhase("recording");
     status("Recording.");
   },
@@ -304,12 +327,22 @@ const handlers = {
     setPhase("idle");
     status(`<span class="bad">${escape(m.message)}</span>`);
   },
+  // Something went wrong during a take that is still recording.
+  "take-problem"(m) {
+    if (!takeProblems.includes(m.message)) takeProblems.push(m.message);
+    status(`<span class="bad">${takeProblems.map(escape).join("<br>")}</span>`);
+  },
   stopped() {
     setPhase("finishing");
-    status("Lining up and finishing the files…");
+    status(closingNote() + "Lining up and finishing the files…");
   },
   finishing(m) {
-    status(`Finishing: ${escape(m.line)}`);
+    status(`${closingNote()}Finishing: ${escape(m.line)}`);
+  },
+  // Vidlark was closed while a take is being finished: the window stays until the files are ready.
+  closing() {
+    closing = true;
+    if (phase === "finishing") status(closingNote() + "Lining up and finishing the files…");
   },
   "share-choices"(m) {
     picker.choices = m;
@@ -341,14 +374,26 @@ const handlers = {
     setPhase("idle");
     $("timecode").textContent = "00:00";
     const folder = m.folder;
-    status(`${m.ok ? "" : '<span class="bad">'}${escape(m.message)}${m.ok ? "" : "</span>"}<br><button type="button" class="refresh" id="show-take">Show the take</button>`);
+    // What went wrong during the take is said again, so it is still there to read once the take is finished.
+    const wrong = takeProblems.length ? `<br><span class="bad">${takeProblems.map(escape).join("<br>")}</span>` : "";
+    status(`${m.ok ? "" : '<span class="bad">'}${escape(m.message)}${m.ok ? "" : "</span>"}${wrong}<br><button type="button" class="refresh" id="show-take">Show the take</button>`);
     $("show-take").addEventListener("click", () => send({ type: "show-take", folder }));
   },
 };
 
-// A camera that stopped (unplugged, or turned off in Windows' privacy settings) is opened again.
-function reopenCamera() {
-  if (phase === "idle" && opened.camera && devices.cameras && devices.cameras.length) send({ type: "open", camera: $("camera").value, microphone: $("mic").value });
+// A camera that stopped (unplugged, or turned off in Windows' privacy settings) or a microphone that
+// stopped (unplugged, or disabled) is opened again. One that is no longer there gives way to the first
+// one that is, and for a microphone the panel says so.
+function reopenLost() {
+  const camera = !cameraAlive && opened.camera && devices.cameras && devices.cameras.length;
+  const mic = !micAlive && opened.microphone && devices.microphones && devices.microphones.length;
+  if (phase !== "idle" || !(camera || mic)) return;
+  reopening = true;
+  send({ type: "open", camera: $("camera").value, microphone: $("mic").value });
+}
+
+function closingNote() {
+  return closing ? "Vidlark closes by itself when this take is finished. " : "";
 }
 
 function escape(text) {
@@ -366,7 +411,7 @@ if (bridge) {
     if (phase === "idle" && document.visibilityState === "visible") send({ type: "devices" });
   };
   window.addEventListener("focus", () => {
-    if (!cameraAlive) reopenCamera();
+    reopenLost();
     refreshDevices();
   });
   setInterval(refreshDevices, 3000);

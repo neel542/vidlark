@@ -28,9 +28,12 @@ sound, the screen sharing buttons, and how heavy a take is. It takes about 40 mi
 | 3 | Type the title "Test 1". Record 30 seconds: clap once at the start, then talk and move. Press stop. | The status says "Every file is ready." (it adds that there is no transcript yet, which is expected). Show the take opens a folder with `camera.mov` and `report.md`. In `camera.mov` the picture is smooth and the clap's sound lands on the clap. |
 | 4 | Record 5 minutes while doing normal things. Open Task Manager during it. | `camera.mov` is 5 minutes long with no frozen picture. Write down Vidlark's CPU and memory in Task Manager. |
 | 5 | Plug in a second mic and tick it under More microphones. Record 30 seconds. | The folder also has `mic-2.m4a`, and it plays. |
-| 6 | Close the window during a take. | It asks before closing. |
+| 6 | Close the window during a take, and answer Yes. | It asks before closing. After Yes the window stays, says Vidlark closes by itself when the take is finished, and then closes. The take's folder has every file. |
 | 7 | During a take, end Vidlark in Task Manager (Processes, Vidlark, End task). | `camera.mov` still plays, up to about the last 2 seconds before the crash. |
 | 8 | Unplug the camera during a take, if it is a USB one. | The camera's lamp turns red. Write down what the take and its files do next: this case is not handled well yet. |
+
+| 8a | Without closing Vidlark, record two short takes with the same title. | Both are in one folder for that video, as `recording-1` and `recording-2`. |
+| 8b | Unplug the mic during a take, if it is a USB one. Stop a few seconds later. | The mic's lamp turns red, the meter goes dark, and Vidlark says the microphone stopped. `camera.mov` plays to the end, silent from the moment the mic went. |
 
 ## Screen tests
 

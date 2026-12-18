@@ -49,8 +49,6 @@ public:
     void finish();
 
     const VideoFormat& video() const { return videoFormat_; }
-    bool hasVideo() const { return videoStream_ != kNone; }
-    bool hasAudio() const { return audioStream_ != kNone; }
 
 private:
     static constexpr DWORD kNone = 0xFFFFFFFF;
@@ -64,8 +62,9 @@ private:
     bool finished_ = false;
 };
 
-// Writes sound at its place in the file, measured from `t0` (the PC's clock, 100 ns units), filling a gap
-// of more than 10 ms with silence and never going back in time, so the sound runs from 0 without holes.
+// Writes sound at its place in the file, measured from `t0` (the PC's clock, 100 ns units), so the sound
+// runs from 0 without holes and stays on the clock: a gap of more than 10 ms is filled with silence, and
+// sound more than 10 ms ahead of its place is left out (the rules are in core/place.h, with their tests).
 // `written` counts the samples so far; `channels` is the file's.
 void placeSound(MovieWriter& writer, long long& written, const int16_t* samples, UINT32 frames, UINT32 channels,
                 LONGLONG time, LONGLONG t0, UINT32 rate = 48000);
